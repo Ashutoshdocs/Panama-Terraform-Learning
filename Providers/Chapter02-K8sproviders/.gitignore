@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash*.log
+
+# May hold local or private settings.
+*.tfvars
+
+# Commit .terraform.lock.hcl: it keeps provider versions the same for everyone.

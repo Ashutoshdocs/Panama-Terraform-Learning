@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars and edit. Every value is optional.
+
+# Pin the target cluster, so you can't deploy to the wrong one by accident.
+# kube_context = "kind-tf-demo"
+
+replicas     = 2
+service_type = "NodePort"
+
+page_message = "Hello from Terraform!"
+page_color   = "#326ce5"

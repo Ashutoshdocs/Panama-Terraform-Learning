@@ -1,0 +1,18 @@
+server {
+    listen ${port};
+    root   /usr/share/nginx/html;
+    index  index.html;
+
+    # Used by the Kubernetes probes.
+    location = /healthz {
+        access_log   off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Returns the name of the pod that answered. Shows load balancing.
+    location = /pod {
+        default_type text/plain;
+        return 200 "$hostname\n";
+    }
+}
