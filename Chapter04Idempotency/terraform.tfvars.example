@@ -1,0 +1,4 @@
+subscription_id     = "YOUR-SUBSCRIPTION-ID"
+resource_group_name = "rg-terraform-idempotency-demo"
+location            = "Central India"
+environment         = "Demo"
