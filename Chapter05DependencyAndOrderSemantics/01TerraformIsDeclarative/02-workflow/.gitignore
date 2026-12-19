@@ -1,0 +1,16 @@
+# What NOT to commit (teach this!)
+
+# Downloaded providers + modules - recreated by `terraform init`
+.terraform/
+
+# State can contain secrets - keep it in a remote backend in real projects
+*.tfstate
+*.tfstate.*
+
+# Saved plan files (binary, may contain secrets)
+tfplan
+
+# Files created by this demo
+output/
+
+# DO commit .terraform.lock.hcl - it pins exact provider versions for the team.

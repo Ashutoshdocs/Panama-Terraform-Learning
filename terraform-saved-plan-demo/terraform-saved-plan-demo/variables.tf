@@ -1,0 +1,5 @@
+variable "message" {
+
+  type = string
+
+}

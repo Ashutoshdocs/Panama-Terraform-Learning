@@ -1,0 +1,14 @@
+# Provider downloads - recreated by `terraform init`
+.terraform/
+
+# State files
+*.tfstate
+*.tfstate.*
+
+# Saved plans: binary, can contain secrets, only valid for one state snapshot
+*.tfplan
+
+# File created by the demo
+student.txt
+
+# DO commit .terraform.lock.hcl
