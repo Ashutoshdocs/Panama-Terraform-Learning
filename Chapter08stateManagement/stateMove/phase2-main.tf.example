@@ -1,0 +1,6 @@
+# PHASE 2 main.tf — use this configuration after the initial apply.
+# Replace the root resource block in main.tf with this module block.
+
+module "resource_group" {
+  source = "./modules/rg"
+}

@@ -1,0 +1,5 @@
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+resource_group_name = "rg-terraform-vm"
+location            = "Central India"
+public_ip_name      = "pip-manual-import-demo"
+public_ip_id        = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Network/publicIPAddresses/pip-manual-import-demo"

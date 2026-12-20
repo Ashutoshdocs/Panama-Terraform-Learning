@@ -1,0 +1,11 @@
+# Merge this setting into the existing NIC resource's matching ip_configuration.
+# Do NOT create a second NIC resource if Terraform already manages the NIC.
+#
+# ip_configuration {
+#   name                          = "ipconfig1" # use actual Azure IP config name
+#   subnet_id                     = azurerm_subnet.subnet.id
+#   private_ip_address_allocation = "Dynamic"
+#   public_ip_address_id          = azurerm_public_ip.vm_pip.id
+# }
+#
+# Preserve the rest of your existing NIC resource configuration.

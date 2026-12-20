@@ -1,0 +1,8 @@
+subscription_id              = "00000000-0000-0000-0000-000000000000"
+resource_group_name          = "RG-KeyVault"
+location                     = "Central India"
+keyvault_name                = "kvterraformdemo1234"
+vnet_name                    = "Lab-VNET"
+subnet_name                  = "Lab-Subnet"
+vm_name                      = "linux-vm01"
+ssh_source_address_prefix    = "YOUR_PUBLIC_IP/32"
