@@ -1,0 +1,9 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Never commit secrets. If you ever put credentials in a tfvars file, name it
+# secrets.tfvars / *.secret.tfvars so it is ignored here.
+secrets.tfvars
+*.secret.tfvars
