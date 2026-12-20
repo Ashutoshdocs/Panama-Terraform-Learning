@@ -1,0 +1,17 @@
+#######################################
+# Subscription 1 (mysub)
+#######################################
+
+sub1_subscription_id = "SUBSCRIPTION-1-ID"
+sub1_tenant_id       = "TENANT-1-ID"
+sub1_client_id       = "SERVICE-PRINCIPAL-1-CLIENT-ID"
+sub1_client_secret   = "SERVICE-PRINCIPAL-1-CLIENT-SECRET"
+
+#######################################
+# Subscription 2 (mysecondsub)
+#######################################
+
+sub2_subscription_id = "SUBSCRIPTION-2-ID"
+sub2_tenant_id       = "TENANT-2-ID"
+sub2_client_id       = "SERVICE-PRINCIPAL-2-CLIENT-ID"
+sub2_client_secret   = "SERVICE-PRINCIPAL-2-CLIENT-SECRET"

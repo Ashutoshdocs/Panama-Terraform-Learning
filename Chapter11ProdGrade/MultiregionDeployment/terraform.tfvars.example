@@ -1,0 +1,5 @@
+subscription_id = "YOUR-AZURE-SUBSCRIPTION-ID"
+environment     = "demo"
+
+# You can override the default region map here if required.
+# Ensure the CIDR ranges do not overlap if you plan to connect VNets later.
