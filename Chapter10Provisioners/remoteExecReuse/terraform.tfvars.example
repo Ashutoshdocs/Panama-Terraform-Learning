@@ -1,0 +1,9 @@
+subscription_id               = "YOUR-AZURE-SUBSCRIPTION-ID"
+location                      = "Central India"
+username                      = "azureuser"
+password                      = "Replace-With-A-Strong-Unique-Password"
+ssh_source_address_prefix     = "YOUR-PUBLIC-IP/32"
+
+# false = run provisioners only when tracked inputs change (recommended for this lab)
+# true  = rerun the provisioners on every terraform apply
+rerun_provisioner_every_apply = false

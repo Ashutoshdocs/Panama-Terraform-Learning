@@ -1,0 +1,7 @@
+subscription_id            = "00000000-0000-0000-0000-000000000000"
+location                   = "Central India"
+resource_group             = "terraform-docker-rg"
+username                   = "azureuser"
+password                   = "Replace-With-A-Strong-Lab-Password"
+ssh_source_address_prefix  = "203.0.113.10/32"
+vm_size                    = "Standard_B2s"

@@ -1,0 +1,4 @@
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+location            = "Central India"
+resource_group_name = "localexec-demo-rg"
+public_ip_name      = "ungabunga"

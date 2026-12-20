@@ -1,0 +1,2 @@
+student_name    = "Terraform Student"
+run_every_apply = false
