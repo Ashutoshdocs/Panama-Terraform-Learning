@@ -1,0 +1,1 @@
+.terraform/\n*.tfstate\n*.tfstate.*\n.terraform.lock.hcl\nterraform.tfvars\n
