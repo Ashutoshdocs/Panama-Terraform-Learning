@@ -1,0 +1,145 @@
+name: Terraform Azure - DEV / PROD / PSQ
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Choose the target environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+          - psq
+      action:
+        description: "Choose Terraform operation"
+        required: true
+        type: choice
+        default: plan
+        options:
+          - plan
+          - apply
+          - destroy
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: terraform-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    name: "${{ inputs.action }} - ${{ inputs.environment }}"
+    runs-on: ubuntu-latest
+
+    # Configure GitHub Environments named dev, prod and psq.
+    # Add required reviewers to prod in Repository Settings > Environments.
+    environment: ${{ inputs.environment }}
+
+    env:
+      TF_IN_AUTOMATION: "true"
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure login using GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
+      - name: Select environment files
+        id: config
+        shell: bash
+        run: |
+          case "${{ inputs.environment }}" in
+            dev)
+              echo "tfvars=dev.tfvars" >> "$GITHUB_OUTPUT"
+              echo "backend=backend-dev.hcl" >> "$GITHUB_OUTPUT"
+              ;;
+            prod)
+              echo "tfvars=prod.tfvars" >> "$GITHUB_OUTPUT"
+              echo "backend=backend-prod.hcl" >> "$GITHUB_OUTPUT"
+              ;;
+            psq)
+              echo "tfvars=psq.tfvars" >> "$GITHUB_OUTPUT"
+              echo "backend=backend-psq.hcl" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported environment"
+              exit 1
+              ;;
+          esac
+
+      - name: Validate required configuration
+        shell: bash
+        run: |
+          if grep -q "REPLACE_WITH_STATE_STORAGE_ACCOUNT" "${{ steps.config.outputs.backend }}"; then
+            echo "Update storage_account_name in the selected backend HCL file."
+            exit 1
+          fi
+          if grep -q "REPLACE-WITH-AZURE-SUBSCRIPTION-ID" "${{ steps.config.outputs.tfvars }}"; then
+            echo "Replace the subscription ID in the selected tfvars file, or remove that line and use the repository secret."
+            exit 1
+          fi
+
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init - environment-specific state container
+        run: |
+          terraform init -reconfigure \
+            -backend-config="${{ steps.config.outputs.backend }}"
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Terraform plan
+        if: ${{ inputs.action == 'plan' || inputs.action == 'apply' }}
+        run: |
+          terraform plan \
+            -var-file="${{ steps.config.outputs.tfvars }}" \
+            -out="${{ inputs.environment }}.tfplan"
+
+      - name: Upload Terraform plan
+        if: ${{ inputs.action == 'plan' || inputs.action == 'apply' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-${{ inputs.environment }}
+          path: ${{ inputs.environment }}.tfplan
+          retention-days: 5
+
+      - name: Terraform apply
+        if: ${{ inputs.action == 'apply' }}
+        run: terraform apply -auto-approve "${{ inputs.environment }}.tfplan"
+
+      - name: Terraform destroy plan
+        if: ${{ inputs.action == 'destroy' }}
+        run: |
+          terraform plan -destroy \
+            -var-file="${{ steps.config.outputs.tfvars }}" \
+            -out="${{ inputs.environment }}-destroy.tfplan"
+
+      - name: Terraform destroy
+        if: ${{ inputs.action == 'destroy' }}
+        run: terraform apply -auto-approve "${{ inputs.environment }}-destroy.tfplan"
+
+      - name: Show Terraform outputs
+        if: ${{ inputs.action == 'apply' }}
+        run: terraform output

@@ -1,0 +1,6 @@
+subscription_id = "REPLACE-WITH-AZURE-SUBSCRIPTION-ID"
+environment     = "dev"
+location        = "Central India"
+project_name    = "tf-gha"
+app_name_prefix = "panama"
+app_service_sku = "B1"
