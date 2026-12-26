@@ -1,0 +1,28 @@
+# Start with: terraform console
+
+# Numeric
+max(10, 4, 7)
+min(10, 4, 7)
+floor(7.8)
+ceil(7.2)
+
+# Strings / Azure naming
+join("-", ["prod", "paymentsapi", "centralindia", "rg"])
+lower("PaymentsAPI")
+upper("centralindia")
+replace("payments-api-old", "old", "new")
+base64encode("Azure Terraform Functions")
+split("-", "prod-paymentsapi-centralindia-rg")
+
+# Network calculations: /16 split into /20 ranges
+cidrsubnet("10.20.0.0/16", 4, 0)
+cidrsubnet("10.20.0.0/16", 4, 1)
+cidrsubnet("10.20.0.0/16", 4, 2)
+cidrsubnet("10.20.0.0/16", 4, 3)
+cidrhost("10.20.0.0/20", 10)
+
+# Collection / type conversions
+toset(["web", "app", "web", "data"])
+tolist(toset(["web", "app", "web", "data"]))
+tomap({web = "10.30.1.0/24", app = "10.30.2.0/24"})
+tostring(12345)
