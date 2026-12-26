@@ -1,0 +1,8 @@
+subscription_id = "00000000-0000-0000-0000-000000000000"
+location        = "Central India"
+name_prefix     = "replace-with-unique-prefix"
+environment_names = [
+  "dev",
+  "qa",
+  "prod"
+]

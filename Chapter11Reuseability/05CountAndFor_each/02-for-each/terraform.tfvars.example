@@ -1,0 +1,17 @@
+subscription_id = "00000000-0000-0000-0000-000000000000"
+name_prefix     = "replace-with-unique-prefix"
+
+environments = {
+  dev = {
+    location = "Central India"
+    owner    = "development"
+  }
+  qa = {
+    location = "West India"
+    owner    = "testing"
+  }
+  prod = {
+    location = "Central India"
+    owner    = "platform"
+  }
+}
