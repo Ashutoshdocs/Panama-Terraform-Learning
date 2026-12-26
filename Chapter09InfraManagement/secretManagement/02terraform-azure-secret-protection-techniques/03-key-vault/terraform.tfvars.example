@@ -1,0 +1,5 @@
+subscription_id          = "00000000-0000-0000-0000-000000000000"
+sql_server_name          = "REPLACE-WITH-UNIQUE-SQL-NAME"
+key_vault_name           = "REPLACE-WITH-KEY-VAULT-NAME"
+key_vault_resource_group = "rg-tf-secret-vault-demo"
+key_vault_secret_name    = "sql-admin-password"

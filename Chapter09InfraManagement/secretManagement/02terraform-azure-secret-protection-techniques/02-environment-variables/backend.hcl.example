@@ -1,0 +1,5 @@
+resource_group_name  = "rg-tfstate-secret-demo"
+storage_account_name = "REPLACEWITHUNIQUESTORAGE"
+container_name       = "tfstate"
+key                  = "02-environment-variables.tfstate"
+use_azuread_auth     = true

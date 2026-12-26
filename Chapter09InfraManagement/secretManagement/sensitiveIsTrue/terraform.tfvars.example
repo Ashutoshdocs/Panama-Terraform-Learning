@@ -1,4 +1,0 @@
-# Copy this file to terraform.tfvars for the local tfvars demonstration.
-# Replace the placeholder values. Never commit real credentials.
-db_username = "dbadmin"
-db_password = "REPLACE_WITH_A_STRONG_DEMO_PASSWORD"
