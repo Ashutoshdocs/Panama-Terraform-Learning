@@ -1,0 +1,5 @@
+application_name = "workspace-demo"
+location         = "West India"
+location_code    = "westindia"
+app_service_sku  = "B1"
+storage_replication_type = "LRS"
