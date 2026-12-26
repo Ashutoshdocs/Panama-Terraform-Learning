@@ -1,0 +1,5 @@
+subscription_id          = "00000000-0000-0000-0000-000000000000"
+key_vault_name           = "REPLACE-WITH-YOUR-VAULT"
+key_vault_resource_group = "rg-tf-ephemeral-demo"
+sql_server_name          = "REPLACE-WITH-UNIQUE-LOWERCASE-SQL-NAME"
+sql_admin_password       = "Demo-Only-SQL-Admin-Password-123!"
