@@ -1,3 +1,4 @@
+
 terraform {
   required_version = ">= 1.4.0"
 
@@ -9,55 +10,170 @@ terraform {
   }
 }
 
-variable "subscription_id" {
-  description = "Azure subscription ID used by the AzureRM provider."
-  type        = string
-}
-
-variable "requested_workers" {
-  description = "Requested number of worker nodes for a hypothetical Azure workload."
-  type        = number
-  default     = 5
-}
-
 provider "azurerm" {
   features {}
+
   subscription_id = var.subscription_id
 }
 
+# ==========================================================
+# LOCAL VALUES AND MATHEMATICAL FUNCTIONS
+# ==========================================================
+
+
 locals {
+
   minimum_workers = 2
   maximum_workers = 6
 
-  # Keep the requested value within the permitted range.
-  selected_workers = min(max(var.requested_workers, local.minimum_workers), local.maximum_workers)
+  # ------------------------------------------------
+  # FLOOR: Calculate complete VM capacity groups.
+  # ------------------------------------------------
 
-  # Illustrative calculations for a hypothetical workload.
-  rounded_down_capacity = floor(7.8)
-  rounded_up_capacity   = ceil(7.2)
+  complete_batches = floor(
+    var.application_instances / var.instances_per_vm
+  )
+
+  # ------------------------------------------------
+  # CEIL: Calculate total VMs required.
+  # ------------------------------------------------
+
+  calculated_workers = ceil(
+    var.application_instances / var.instances_per_vm
+  )
+
+  # ------------------------------------------------
+  # MAX: Enforce minimum VM count.
+  # ------------------------------------------------
+
+  workers_after_minimum = max(
+    local.calculated_workers,
+    local.minimum_workers
+  )
+
+  # ------------------------------------------------
+  # MIN: Enforce maximum VM count.
+  # ------------------------------------------------
+
+  selected_workers = min(
+    local.workers_after_minimum,
+    local.maximum_workers
+  )
+
+  # ------------------------------------------------
+  # Calculate unused application capacity.
+  # ------------------------------------------------
+
+  total_capacity = local.selected_workers * var.instances_per_vm
+
+  remaining_capacity = max(
+    local.total_capacity - var.application_instances,
+    0
+  )
+
+  # ------------------------------------------------
+  # Calculate total vCPUs.
+  # ------------------------------------------------
+
+  vcpus_per_vm = 2
+
+  total_vcpus = local.selected_workers * local.vcpus_per_vm
+
+  common_tags = {
+    Environment = "Demo"
+    ManagedBy   = "Terraform"
+    Project     = "MathFunctions"
+  }
 }
 
-output "requested_workers" {
-  value = var.requested_workers
+
+# ==========================================================
+# RESOURCE GROUP
+# ==========================================================
+
+resource "azurerm_resource_group" "rg" {
+  name     = var.resource_group_name
+  location = var.location
+
+  tags = local.common_tags
 }
 
-output "selected_workers_within_policy" {
-  value       = local.selected_workers
-  description = "Requested workers clamped between the configured minimum and maximum."
+# ==========================================================
+# VIRTUAL NETWORK
+# ==========================================================
+
+resource "azurerm_virtual_network" "vnet" {
+  name                = "vnet-workers"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+
+  address_space = ["10.0.0.0/16"]
+
+  tags = local.common_tags
 }
 
-output "max_example" {
-  value = max(10, 4, var.requested_workers)
+# ==========================================================
+# SUBNET
+# ==========================================================
+
+resource "azurerm_subnet" "subnet" {
+  name                 = "snet-workers"
+  resource_group_name  = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+
+  address_prefixes = ["10.0.1.0/24"]
 }
 
-output "min_example" {
-  value = min(10, 4, var.requested_workers)
-}
+# ==========================================================
+# LINUX VIRTUAL MACHINE SCALE SET
+# ==========================================================
 
-output "floor_example" {
-  value = local.rounded_down_capacity
-}
+resource "azurerm_linux_virtual_machine_scale_set" "workers" {
+  name                = "vmss-workers-demo"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
 
-output "ceil_example" {
-  value = local.rounded_up_capacity
+  sku      = "Standard_B2s"
+  instances = local.selected_workers
+
+  computer_name_prefix = "azworker"
+
+  # Password authentication.
+
+  admin_username                  = var.admin_username
+  admin_password                  = var.admin_password
+  disable_password_authentication = false
+
+  upgrade_mode = "Manual"
+
+  # OS disk.
+
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "Standard_LRS"
+  }
+
+  # Ubuntu 24.04.
+
+  source_image_reference {
+    publisher = "Canonical"
+    offer     = "ubuntu-24_04-lts"
+    sku       = "server"
+    version   = "latest"
+  }
+
+  # Network configuration.
+
+  network_interface {
+    name    = "nic-workers"
+    primary = true
+
+    ip_configuration {
+      name      = "internal"
+      primary   = true
+      subnet_id = azurerm_subnet.subnet.id
+    }
+  }
+
+  tags = local.common_tags
 }
