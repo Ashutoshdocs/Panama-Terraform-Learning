@@ -6,7 +6,7 @@ This project teaches Terraform module composition through four runnable subproje
 
 - **01-vmmodule** — creates one resource group, VNet/subnet, NSG, and two Ubuntu VMs. Each VM has its own Standard static public IP and serves a different Nginx page on TCP `30080`.
 - **02-lbmodule** — creates a Standard public Azure Load Balancer and an empty backend pool. It deliberately does not attach NICs or create rules.
-- **03-lb-config** — accepts an existing Load Balancer backend-pool ID, frontend ID, and two VM NIC IDs. It associates the NICs with the pool and creates the health probe and load-balancing rule.
+- **03-lb-config** — accepts an existing Load Balancer backend-pool ID, frontend configuration name, and two VM NIC IDs. It associates the NICs with the pool and creates the health probe and load-balancing rule.
 - **04-fresh** — composes all three modules in dependency order. This is the end-to-end deployment.
 
 The `fresh` deployment exposes:

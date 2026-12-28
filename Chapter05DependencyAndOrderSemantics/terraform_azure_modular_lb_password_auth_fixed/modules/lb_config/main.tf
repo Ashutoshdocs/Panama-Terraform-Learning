@@ -21,7 +21,7 @@ resource "azurerm_lb_rule" "http" {
   protocol                       = "Tcp"
   frontend_port                  = var.frontend_port
   backend_port                   = var.backend_port
-  frontend_ip_configuration_id   = var.frontend_ip_configuration_id
+  frontend_ip_configuration_name = var.frontend_ip_configuration_name
   backend_address_pool_ids       = [var.backend_address_pool_id]
   probe_id                       = azurerm_lb_probe.http.id
   enable_floating_ip             = false

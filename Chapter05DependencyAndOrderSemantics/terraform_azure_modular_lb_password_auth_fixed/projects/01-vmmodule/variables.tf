@@ -11,10 +11,16 @@ variable "name_prefix" {
   default = "tfmodlab"
 }
 
-variable "admin_username" {\n  type    = string\n  default = "azureuser"\n}
+variable "admin_username" {
+  type    = string
+  default = "azureuser"
+}
 variable "admin_password" {
   description = "Strong local administrator password for both Linux VMs."
   type        = string
   sensitive   = true
 }
-variable "vm_size" {\n  type    = string\n  default = "Standard_B2s"\n}
+variable "vm_size" {
+  type    = string
+  default = "Standard_B2s"
+}
