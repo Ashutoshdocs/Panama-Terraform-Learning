@@ -1,7 +1,12 @@
 #cloud-config
 package_update: true
+package_upgrade: false
+
+# Cloud-init installs Nginx, and runcmd below retries the installation
+# explicitly so a package-stage issue is visible in cloud-init-output.log.
 packages:
   - nginx
+
 write_files:
   - path: /var/www/html/index.html
     owner: root:root
@@ -28,7 +33,30 @@ write_files:
       <h1>${title}</h1><p>${body}</p>
       <p>Served by Nginx on TCP port <strong>30080</strong>.</p></main></body>
       </html>
+
+  - path: /etc/nginx/sites-available/default
+    owner: root:root
+    permissions: '0644'
+    content: |
+      server {
+          listen 30080 default_server;
+          listen [::]:30080 default_server;
+          root /var/www/html;
+          index index.html;
+          server_name _;
+          location / {
+              try_files $uri $uri/ =404;
+          }
+      }
+
 runcmd:
-  - [bash, -lc, "sed -i 's/listen 80 default_server;/listen 30080 default_server;/; s/listen \[::\]:80 default_server;/listen [::]:30080 default_server;/' /etc/nginx/sites-available/default"]
-  - [systemctl, enable, nginx]
-  - [systemctl, restart, nginx]
+  - |
+    set -euxo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y nginx
+    nginx -t
+    systemctl enable nginx
+    systemctl restart nginx
+    systemctl is-active --quiet nginx
+    curl --fail --silent --show-error http://127.0.0.1:30080/

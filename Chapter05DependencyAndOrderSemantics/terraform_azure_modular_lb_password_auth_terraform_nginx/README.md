@@ -112,3 +112,25 @@ projects/
 - SSH is not opened by default. Add a narrowly scoped SSH NSG rule if you need direct SSH access.
 - Public IPs, VMs, disks, and Load Balancer resources can incur charges. Run `terraform destroy` after the lab.
 - The demo uses Linux username/password authentication. The password is marked sensitive in Terraform variables, but Terraform state can still contain sensitive values; protect your state file and never commit it.
+
+
+## Nginx provisioning troubleshooting
+
+Nginx is installed and configured by Terraform-provided cloud-init in
+`modules/vm/cloud-init.yaml.tftpl`. The template installs Nginx, writes each
+VM's unique HTML page, writes the Nginx listener configuration for TCP 30080,
+then enables and starts the service. Installation and service checks are
+written to `/var/log/cloud-init-output.log`.
+
+If you change the cloud-init template after a VM already exists, changing
+`custom_data` normally causes the Azure Linux VM resource to be replaced.
+Review `terraform plan` and confirm the VM replacement before applying. For an
+explicit rebuild from `projects/04-fresh`, you can use:
+
+```powershell
+terraform apply -replace='module.vm.azurerm_linux_virtual_machine.this["vm1"]' -replace='module.vm.azurerm_linux_virtual_machine.this["vm2"]'
+```
+
+This replaces both VMs. Their public IP resources are separate Terraform
+resources and are not intentionally replaced by this command. After apply,
+allow cloud-init to finish before testing `http://<vm-public-ip>:30080/`.
