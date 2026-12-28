@@ -8,6 +8,6 @@ module "vm" {
   location             = var.location
   resource_group_name  = azurerm_resource_group.this.name
   admin_username       = var.admin_username
-  admin_ssh_public_key = var.admin_ssh_public_key
+  admin_password       = var.admin_password
   vm_size              = var.vm_size
 }

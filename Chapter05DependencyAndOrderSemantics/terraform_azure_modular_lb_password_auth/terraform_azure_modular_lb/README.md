@@ -21,14 +21,14 @@ The `fresh` deployment exposes:
 - An Azure subscription and permission to create networking and compute resources
 - An SSH public key
 
-Set your subscription ID and SSH public key in each project's `terraform.tfvars` (or pass them with `-var`). Do not commit private keys or credentials.
+Set your subscription ID and a strong Linux administrator password in each project's `terraform.tfvars` (or pass it with `-var`). Password authentication is enabled for the lab. Do not commit `terraform.tfvars` or real credentials.
 
 ## Deploy the complete solution
 
 ```bash
 cd projects/04-fresh
 cp terraform.tfvars.example terraform.tfvars
-# Edit terraform.tfvars: subscription_id, location, admin_ssh_public_key
+# Edit terraform.tfvars: subscription_id, location, admin_password
 terraform init
 terraform validate
 terraform plan
@@ -111,4 +111,4 @@ projects/
 - TCP `30080` is open to the internet on the VM public IPs for this teaching demo. Restrict the NSG source range before using this pattern beyond a lab.
 - SSH is not opened by default. Add a narrowly scoped SSH NSG rule if you need direct SSH access.
 - Public IPs, VMs, disks, and Load Balancer resources can incur charges. Run `terraform destroy` after the lab.
-- The demo uses passwordless SSH-key authentication. Provide the **public** key only.
+- The demo uses Linux username/password authentication. The password is marked sensitive in Terraform variables, but Terraform state can still contain sensitive values; protect your state file and never commit it.

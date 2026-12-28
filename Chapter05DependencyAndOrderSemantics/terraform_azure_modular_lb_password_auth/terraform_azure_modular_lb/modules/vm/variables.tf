@@ -8,9 +8,10 @@ variable "admin_username" {
   type    = string
   default = "azureuser"
 }
-variable "admin_ssh_public_key" {
-  description = "Contents of an SSH public key (for example, ~/.ssh/id_rsa.pub)."
+variable "admin_password" {
+  description = "Strong local administrator password for both Linux VMs."
   type        = string
+  sensitive   = true
 }
 variable "vm_size" {
   type    = string
