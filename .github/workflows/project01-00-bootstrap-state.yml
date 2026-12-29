@@ -1,4 +1,4 @@
-name: 00 - Bootstrap Terraform State
+name: project01 00 - Bootstrap Terraform State
 
 # Creates the storage that holds Terraform state, if it does not exist yet.
 # Workflow 01 calls this automatically; you do not need to run it yourself.

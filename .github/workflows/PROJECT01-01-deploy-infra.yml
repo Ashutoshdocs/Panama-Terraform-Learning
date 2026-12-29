@@ -1,4 +1,4 @@
-name: 01 - Deploy Azure Infrastructure
+name: project01 01 - Deploy Azure Infrastructure
 
 # The main button: prepares state storage, applies Terraform, then deploys the app.
 

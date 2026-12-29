@@ -1,4 +1,4 @@
-name: 02 - Deploy Library Web App
+name: project01  02 - Deploy Library Web App
 
 # Runs by itself when app files change on main. Workflow 01 also calls it.
 
