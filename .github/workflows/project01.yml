@@ -1,0 +1,424 @@
+name: Project 01 - Library Web App
+
+# One workflow for everything. Actions > this workflow > Run workflow, then pick an action:
+#   deploy everything  state storage, tests, infrastructure, then the app
+#   plan only          show the infrastructure changes without making them
+#   app only           test and deploy the app (also runs by itself when app files change on main)
+#   destroy            delete everything, including user data; state storage is kept
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do"
+        type: choice
+        options: [deploy everything, plan only, app only, destroy]
+        default: deploy everything
+      allow_data_loss:
+        description: "Allow a deploy to delete or replace the database, Key Vault or resource group"
+        type: boolean
+        default: false
+      confirm_destroy:
+        description: "Only for destroy: type DESTROY"
+        type: string
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - PROJECTS/project01WEBAPPSETUP/app/**
+      - PROJECTS/project01WEBAPPSETUP/tests/**
+      - PROJECTS/project01WEBAPPSETUP/requirements*.txt
+
+permissions:
+  contents: read
+  id-token: write
+
+# One run at a time, so two runs never change the same resources.
+concurrency:
+  group: project01
+  cancel-in-progress: false
+
+env:
+  LOCATION: centralindia
+  ARM_USE_OIDC: "true"
+  ARM_USE_AZUREAD: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
+  STATE_RG: ${{ secrets.TF_STATE_RESOURCE_GROUP }}
+  STATE_SA: ${{ secrets.TF_STATE_STORAGE_ACCOUNT }}
+  STATE_CONTAINER: ${{ secrets.TF_STATE_CONTAINER }}
+  STATE_KEY: ${{ vars.TF_STATE_KEY || 'project01webappsetup-dev.tfstate' }}
+  BUILD: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  bootstrap:
+    name: Prepare state storage
+    if: inputs.action == 'deploy everything' || inputs.action == 'plan only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check that all secrets are set
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          TF_STATE_RESOURCE_GROUP: ${{ secrets.TF_STATE_RESOURCE_GROUP }}
+          TF_STATE_STORAGE_ACCOUNT: ${{ secrets.TF_STATE_STORAGE_ACCOUNT }}
+          TF_STATE_CONTAINER: ${{ secrets.TF_STATE_CONTAINER }}
+          OPENLIBRARY_CONTACT_EMAIL: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
+        run: |
+          missing=0
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID \
+                      TF_STATE_RESOURCE_GROUP TF_STATE_STORAGE_ACCOUNT TF_STATE_CONTAINER \
+                      OPENLIBRARY_CONTACT_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is missing."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create state storage if needed
+        run: |
+          if az storage account show -g "$STATE_RG" -n "$STATE_SA" -o none 2>/dev/null; then
+            echo "State storage account already exists; leaving its settings alone."
+          else
+            az provider register --namespace Microsoft.Storage --wait
+            if [ "$(az group exists -n "$STATE_RG")" = "false" ]; then
+              az group create -n "$STATE_RG" -l "$LOCATION" -o none
+            fi
+            az storage account create -g "$STATE_RG" -n "$STATE_SA" -l "$LOCATION" \
+              --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
+              --https-only true --allow-blob-public-access false -o none
+            az storage account blob-service-properties update -g "$STATE_RG" -n "$STATE_SA" \
+              --enable-versioning true \
+              --enable-delete-retention true --delete-retention-days 14 \
+              --enable-container-delete-retention true --container-delete-retention-days 14 -o none
+          fi
+
+          if ! az storage container-rm show -g "$STATE_RG" --storage-account "$STATE_SA" \
+                 -n "$STATE_CONTAINER" -o none 2>/dev/null; then
+            az storage container-rm create -g "$STATE_RG" --storage-account "$STATE_SA" \
+              -n "$STATE_CONTAINER" --public-access off -o none
+          fi
+
+      - name: Give this identity access to the state files
+        run: |
+          can_read() {
+            az storage blob list --account-name "$STATE_SA" -c "$STATE_CONTAINER" \
+              --auth-mode login --num-results 1 -o none 2>/dev/null
+          }
+          scope=$(az storage account show -g "$STATE_RG" -n "$STATE_SA" --query id -o tsv)
+          # The identity's object ID is in its own access token, so no directory permissions are needed.
+          object_id=$(az account get-access-token --query accessToken -o tsv | python3 -c '
+          import base64, json, sys
+          body = sys.stdin.read().split(".")[1]
+          print(json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["oid"])')
+
+          roles=$(az role assignment list --scope "$scope" --include-inherited --fill-principal-name false \
+            --query "[?principalId=='$object_id'].roleDefinitionName" -o tsv)
+          if ! grep -qE '^Storage Blob Data (Contributor|Owner)$' <<<"$roles"; then
+            if ! az role assignment create --assignee-object-id "$object_id" \
+                   --assignee-principal-type ServicePrincipal \
+                   --role "Storage Blob Data Contributor" --scope "$scope" -o none; then
+              echo "::error::The GitHub identity cannot assign roles. In the Azure portal, give it Owner, or Contributor plus User Access Administrator, on the subscription."
+              exit 1
+            fi
+          fi
+
+          for _ in $(seq 1 30); do
+            if can_read; then
+              echo "State storage is ready."
+              exit 0
+            fi
+            echo "Waiting for the role to become active..."
+            sleep 15
+          done
+          echo "::error::State storage is still not readable. Check its firewall settings, then re-run."
+          exit 1
+
+  test:
+    name: Test
+    if: inputs.action != 'destroy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q tests
+
+  terraform:
+    name: Terraform
+    needs: [bootstrap, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP/infra
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Validate the Terraform files
+        run: |
+          terraform fmt -check -diff || echo "::warning::Some Terraform files are not formatted."
+          terraform init -backend=false
+          terraform validate
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Connect to the saved state
+        run: |
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STATE_SA" \
+            -backend-config="container_name=$STATE_CONTAINER" \
+            -backend-config="key=$STATE_KEY"
+
+      - name: Stop if this would create a second copy
+        run: |
+          resources=$(terraform show -json | jq '[.values.root_module.resources[]?] | length')
+          echo "Resources in state: $resources"
+          if [ "$resources" -eq 0 ]; then
+            existing=$(az group list --tag project=project01webappsetup --query "[].name" -o tsv)
+            if [ -n "$existing" ]; then
+              echo "State files in the container:"
+              az storage blob list --account-name "$STATE_SA" -c "$STATE_CONTAINER" \
+                --auth-mode login --query "[].name" -o tsv
+              echo "::error::Azure already has this project ($(echo "$existing" | tr '\n' ' ')) but state file '$STATE_KEY' is empty. Set repository variable TF_STATE_KEY to the state file listed above, or delete the old resource group to start fresh."
+              exit 1
+            fi
+          fi
+
+      - name: Make sure this identity can read an existing Key Vault
+        run: |
+          vault=$(terraform show -json | jq -r '.values.root_module.resources[]? | select(.address == "azurerm_key_vault.kv") | .values.id')
+          if [ -z "$vault" ] || ! az resource show --ids "$vault" -o none 2>/dev/null; then
+            echo "No Key Vault yet."
+            exit 0
+          fi
+          can_read() { az keyvault secret list --vault-name "${vault##*/}" -o none 2>/dev/null; }
+          if can_read; then exit 0; fi
+
+          # Happens when the vault was first created by someone else, such as from a laptop.
+          object_id=$(az account get-access-token --query accessToken -o tsv | python3 -c '
+          import base64, json, sys
+          body = sys.stdin.read().split(".")[1]
+          print(json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["oid"])')
+          az role assignment create --assignee-object-id "$object_id" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Key Vault Secrets User" --scope "$vault" -o none
+          for _ in $(seq 1 30); do
+            if can_read; then exit 0; fi
+            echo "Waiting for Key Vault access..."
+            sleep 15
+          done
+          echo "::error::This identity still cannot read ${vault##*/}."
+          exit 1
+
+      - name: Plan
+        run: terraform plan -out=tfplan
+
+      - name: Protect the database
+        env:
+          ALLOW: ${{ inputs.allow_data_loss }}
+        run: |
+          terraform show -json tfplan > plan.json
+          {
+            echo "### Terraform plan"
+            jq -r '[.resource_changes[]?.change.actions] |
+              "Create \(map(select(. == ["create"])) | length), " +
+              "update \(map(select(. == ["update"])) | length), " +
+              "replace \(map(select(length == 2)) | length), " +
+              "delete \(map(select(. == ["delete"])) | length)"' plan.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          danger=$(jq -r '.resource_changes[]?
+            | select(.change.actions | index("delete"))
+            | select(.type | IN("azurerm_resource_group", "azurerm_mssql_server",
+                                "azurerm_mssql_database", "azurerm_key_vault",
+                                "random_string", "random_password"))
+            | .address' plan.json)
+          rm plan.json
+          if [ -n "$danger" ] && [ "$ALLOW" != "true" ]; then
+            echo "$danger"
+            echo "::error::This plan would delete or replace the resources above, so nothing was changed. If that is what you want, re-run with allow_data_loss ticked."
+            exit 1
+          fi
+
+      - name: Apply
+        if: inputs.action == 'deploy everything'
+        run: |
+          terraform apply tfplan
+          {
+            echo "### Deployed"
+            echo "- Website: $(terraform output -raw webapp_url)"
+            echo "- Resource group: $(terraform output -raw resource_group_name)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the plan file
+        if: always()
+        run: rm -f tfplan plan.json
+
+  deploy:
+    name: Deploy
+    needs: [test, terraform]
+    # After Terraform for a full deploy; straight after the tests for an app-only one.
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      (needs.terraform.result == 'success' && inputs.action == 'deploy everything' ||
+      github.event_name == 'push' || inputs.action == 'app only')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Find the web app
+        id: target
+        working-directory: PROJECTS/project01WEBAPPSETUP/infra
+        run: |
+          not_ready() {
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "::notice::$1 Skipping this deploy. Run this workflow with 'deploy everything'."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$1 Run this workflow with 'deploy everything' first."
+            exit 1
+          }
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STATE_SA" \
+            -backend-config="container_name=$STATE_CONTAINER" \
+            -backend-config="key=$STATE_KEY" || not_ready "Could not open the Terraform state."
+          outputs=$(terraform output -json)
+          if ! jq -e '.webapp_name and .flask_secret_name' <<<"$outputs" > /dev/null; then
+            not_ready "The infrastructure is not created or not upgraded yet."
+          fi
+          jq -r '"ready=true",
+                 "group=\(.resource_group_name.value)",
+                 "name=\(.webapp_name.value)",
+                 "url=\(.webapp_url.value)"' <<<"$outputs" >> "$GITHUB_OUTPUT"
+
+      - name: Build the package
+        if: steps.target.outputs.ready == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/package"
+          cp -R app/. requirements.txt "$RUNNER_TEMP/package/"
+          echo "$BUILD" > "$RUNNER_TEMP/package/VERSION"
+          cd "$RUNNER_TEMP/package"
+          zip -qr ../library-app.zip . -x '*__pycache__*'
+
+      - name: Deploy
+        if: steps.target.outputs.ready == 'true'
+        env:
+          GROUP: ${{ steps.target.outputs.group }}
+          NAME: ${{ steps.target.outputs.name }}
+        run: |
+          az webapp deploy -g "$GROUP" -n "$NAME" --type zip --clean true --restart true \
+            --track-status false --src-path "$RUNNER_TEMP/library-app.zip" -o none
+
+      - name: Check that the new version works
+        id: check
+        if: steps.target.outputs.ready == 'true'
+        env:
+          URL: ${{ steps.target.outputs.url }}
+        run: |
+          for _ in $(seq 1 60); do
+            body=$(curl -sS --max-time 20 "$URL/ready" 2>/dev/null || true)
+            if jq -e --arg v "$BUILD" '.status == "ready" and .version == $v' <<<"$body" > /dev/null 2>&1; then
+              echo "The new version is live and connected to the database."
+              echo "### Web app is live: $URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Waiting for the new version..."
+            sleep 15
+          done
+          echo "::error::The new version did not become ready in time. The app log is in the next step."
+          exit 1
+
+      - name: Show the app log
+        if: failure() && steps.target.outputs.ready == 'true'
+        env:
+          GROUP: ${{ steps.target.outputs.group }}
+          NAME: ${{ steps.target.outputs.name }}
+        run: |
+          az webapp log download -g "$GROUP" -n "$NAME" --log-file "$RUNNER_TEMP/logs.zip"
+          unzip -qo "$RUNNER_TEMP/logs.zip" -d "$RUNNER_TEMP/logs" || true
+          find "$RUNNER_TEMP/logs" -type f -name '*docker.log' -mmin -180 -print \
+            -exec tail -n 150 {} \;
+
+  destroy:
+    name: Destroy
+    if: inputs.action == 'destroy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP/infra
+    steps:
+      - name: Check the confirmation
+        working-directory: .
+        env:
+          CONFIRM: ${{ inputs.confirm_destroy }}
+        run: |
+          if [ "$CONFIRM" != "DESTROY" ]; then
+            echo "::error::Nothing was deleted. To delete everything, type DESTROY in the confirmation box."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Destroy
+        run: |
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STATE_SA" \
+            -backend-config="container_name=$STATE_CONTAINER" \
+            -backend-config="key=$STATE_KEY"
+          terraform destroy -auto-approve
