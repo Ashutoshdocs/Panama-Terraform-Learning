@@ -3,12 +3,14 @@ name: 02 - Deploy Library Web App
 
 on:
   workflow_dispatch:
+
   push:
+    branches:
+      - main
     paths:
-      - "app/**"
-      - "requirements.txt"
+      - "PROJECTS/project01WEBAPPSETUP/app/**"
+      - "PROJECTS/project01WEBAPPSETUP/requirements.txt"
       - ".github/workflows/02-deploy-webapp.yml"
-    branches: [main]
 
 permissions:
   id-token: write
@@ -17,6 +19,10 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP
 
     steps:
       - name: Checkout Repository
@@ -33,7 +39,7 @@ jobs:
           pip install -r requirements.txt
           python -m compileall -q app
 
-      - name: Azure Login with GitHub OIDC
+      - name: Azure Login
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
