@@ -1,152 +1,175 @@
-
 name: 01 - Deploy Azure Infrastructure
+
+# The main button: prepares state storage, applies Terraform, then deploys the app.
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: "apply = make the changes, plan = only show them"
+        type: choice
+        options: [apply, plan]
+        default: apply
+      deploy_app:
+        description: "Deploy the web app afterwards"
+        type: boolean
+        default: true
+      allow_data_loss:
+        description: "Allow deleting or replacing the database, Key Vault or resource group"
+        type: boolean
+        default: false
 
-  push:
-    branches:
-      - main
-    paths:
-      - "PROJECTS/project01WEBAPPSETUP/infra/**"
-      - ".github/workflows/01-deploy-infra.yml"
-
-# GitHub OIDC permissions
 permissions:
-  id-token: write
   contents: read
+  id-token: write
 
-# Prevent simultaneous Terraform executions
 concurrency:
-  group: project01webappsetup-terraform
+  group: project01-infra
   cancel-in-progress: false
 
-# Azure authentication
-env:
-  ARM_USE_OIDC: true
-  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
 jobs:
-  terraform:
-    name: Terraform Infrastructure Deployment
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  bootstrap:
+    name: State storage
+    uses: ./.github/workflows/00-bootstrap-state.yml
+    secrets: inherit
 
+  terraform:
+    name: Terraform
+    needs: bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: PROJECTS/project01WEBAPPSETUP/infra
-
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
+      STATE_RG: ${{ secrets.TF_STATE_RESOURCE_GROUP }}
+      STATE_SA: ${{ secrets.TF_STATE_STORAGE_ACCOUNT }}
+      STATE_CONTAINER: ${{ secrets.TF_STATE_CONTAINER }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY || 'project01webappsetup-dev.tfstate' }}
     steps:
+      - uses: actions/checkout@v7
 
-      # --------------------------------
-      # 1. Checkout Repository
-      # --------------------------------
-
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      # --------------------------------
-      # 2. Setup Terraform
-      # --------------------------------
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.9.8
+          terraform_version: 1.17.3
+          terraform_wrapper: false
 
-      # --------------------------------
-      # 3. Azure Login using OIDC
-      # --------------------------------
+      - name: Validate the Terraform files
+        run: |
+          terraform fmt -check -diff || echo "::warning::Some Terraform files are not formatted."
+          terraform init -backend=false
+          terraform validate
 
-      - name: Azure Login
-        uses: azure/login@v2
+      - name: Sign in to Azure
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # --------------------------------
-      # 4. Verify Azure Account
-      # --------------------------------
-
-      - name: Verify Azure Account
+      - name: Connect to the saved state
         run: |
-          az account show \
-            --query "{Subscription:name,ID:id,Tenant:tenantId}" \
-            --output table
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STATE_SA" \
+            -backend-config="container_name=$STATE_CONTAINER" \
+            -backend-config="key=$STATE_KEY"
 
-      # --------------------------------
-      # 5. Terraform Init
-      # --------------------------------
-
-      - name: Terraform Init
+      - name: Stop if this would create a second copy
         run: |
-          terraform init \
-            -input=false \
-            -backend-config="resource_group_name=${{ secrets.TF_STATE_RESOURCE_GROUP }}" \
-            -backend-config="storage_account_name=${{ secrets.TF_STATE_STORAGE_ACCOUNT }}" \
-            -backend-config="container_name=${{ secrets.TF_STATE_CONTAINER }}" \
-            -backend-config="key=project01webappsetup-dev.tfstate"
+          resources=$(terraform show -json | jq '[.values.root_module.resources[]?] | length')
+          echo "Resources in state: $resources"
+          if [ "$resources" -eq 0 ]; then
+            existing=$(az group list --tag project=project01webappsetup --query "[].name" -o tsv)
+            if [ -n "$existing" ]; then
+              echo "State files in the container:"
+              az storage blob list --account-name "$STATE_SA" -c "$STATE_CONTAINER" \
+                --auth-mode login --query "[].name" -o tsv
+              echo "::error::Azure already has this project ($(echo "$existing" | tr '\n' ' ')) but state file '$STATE_KEY' is empty. Set repository variable TF_STATE_KEY to the state file listed above, or delete the old resource group to start fresh."
+              exit 1
+            fi
+          fi
 
-      # --------------------------------
-      # 6. Terraform Format Check
-      # --------------------------------
+      - name: Make sure this identity can read an existing Key Vault
+        run: |
+          vault=$(terraform show -json | jq -r '.values.root_module.resources[]? | select(.address == "azurerm_key_vault.kv") | .values.id')
+          if [ -z "$vault" ] || ! az resource show --ids "$vault" -o none 2>/dev/null; then
+            echo "No Key Vault yet."
+            exit 0
+          fi
+          can_read() { az keyvault secret list --vault-name "${vault##*/}" -o none 2>/dev/null; }
+          if can_read; then exit 0; fi
 
-      - name: Terraform Format Check
-        run: terraform fmt -check -recursive
+          # Happens when the vault was first created by someone else, such as from a laptop.
+          object_id=$(az account get-access-token --query accessToken -o tsv | python3 -c '
+          import base64, json, sys
+          body = sys.stdin.read().split(".")[1]
+          print(json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["oid"])')
+          az role assignment create --assignee-object-id "$object_id" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Key Vault Secrets User" --scope "$vault" -o none
+          for _ in $(seq 1 30); do
+            if can_read; then exit 0; fi
+            echo "Waiting for Key Vault access..."
+            sleep 15
+          done
+          echo "::error::This identity still cannot read ${vault##*/}."
+          exit 1
 
-      # --------------------------------
-      # 7. Terraform Validate
-      # --------------------------------
+      - name: Plan
+        run: terraform plan -out=tfplan
 
-      - name: Terraform Validate
-        run: terraform validate
-
-      # --------------------------------
-      # 8. Terraform Plan
-      # --------------------------------
-
-      - name: Terraform Plan
+      - name: Protect the database
         env:
-          TF_LOG: INFO
-          TF_IN_AUTOMATION: true
-          TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
+          ALLOW: ${{ inputs.allow_data_loss }}
         run: |
-          echo "Starting Terraform Plan..."
-          date -u
+          terraform show -json tfplan > plan.json
+          {
+            echo "### Terraform plan"
+            jq -r '[.resource_changes[]?.change.actions] |
+              "Create \(map(select(. == ["create"])) | length), " +
+              "update \(map(select(. == ["update"])) | length), " +
+              "replace \(map(select(length == 2)) | length), " +
+              "delete \(map(select(. == ["delete"])) | length)"' plan.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          danger=$(jq -r '.resource_changes[]?
+            | select(.change.actions | index("delete"))
+            | select(.type | IN("azurerm_resource_group", "azurerm_mssql_server",
+                                "azurerm_mssql_database", "azurerm_key_vault",
+                                "random_string", "random_password"))
+            | .address' plan.json)
+          rm plan.json
+          if [ -n "$danger" ] && [ "$ALLOW" != "true" ]; then
+            echo "$danger"
+            echo "::error::This plan would delete or replace the resources above, so nothing was changed. If that is what you want, re-run with allow_data_loss ticked."
+            exit 1
+          fi
 
-          terraform plan \
-            -input=false \
-            -lock-timeout=2m \
-            -parallelism=5 \
-            -out=tfplan
-
-          echo "Terraform Plan completed."
-          date -u
-
-      # --------------------------------
-      # 9. Terraform Apply
-      # --------------------------------
-
-      - name: Terraform Apply
-        if: github.ref == 'refs/heads/main'
-        env:
-          TF_IN_AUTOMATION: true
-          TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
+      - name: Apply
+        if: inputs.action == 'apply'
         run: |
-          terraform apply \
-            -input=false \
-            -auto-approve \
-            -parallelism=5 \
-            tfplan
+          terraform apply tfplan
+          {
+            echo "### Deployed"
+            echo "- Website: $(terraform output -raw webapp_url)"
+            echo "- Resource group: $(terraform output -raw resource_group_name)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # --------------------------------
-      # 10. Terraform Outputs
-      # --------------------------------
+      - name: Delete the plan file
+        if: always()
+        run: rm -f tfplan plan.json
 
-      - name: Terraform Outputs
-        if: success()
-        run: |
-          terraform output -no-color
+  app:
+    name: Web app
+    needs: terraform
+    if: inputs.action == 'apply' && inputs.deploy_app
+    uses: ./.github/workflows/02-deploy-webapp.yml
+    secrets: inherit

@@ -1,0 +1,147 @@
+name: 02 - Deploy Library Web App
+
+# Runs by itself when app files change on main. Workflow 01 also calls it.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - PROJECTS/project01WEBAPPSETUP/app/**
+      - PROJECTS/project01WEBAPPSETUP/tests/**
+      - PROJECTS/project01WEBAPPSETUP/requirements*.txt
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q tests
+
+  deploy:
+    name: Deploy
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: project01-app
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: PROJECTS/project01WEBAPPSETUP
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      STATE_RG: ${{ secrets.TF_STATE_RESOURCE_GROUP }}
+      STATE_SA: ${{ secrets.TF_STATE_STORAGE_ACCOUNT }}
+      STATE_CONTAINER: ${{ secrets.TF_STATE_CONTAINER }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY || 'project01webappsetup-dev.tfstate' }}
+      BUILD: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Find the web app
+        id: target
+        working-directory: PROJECTS/project01WEBAPPSETUP/infra
+        run: |
+          not_ready() {
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "::notice::$1 Skipping this deploy. Run workflow 01, which also deploys the app."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$1 Run workflow 01 first."
+            exit 1
+          }
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STATE_SA" \
+            -backend-config="container_name=$STATE_CONTAINER" \
+            -backend-config="key=$STATE_KEY" || not_ready "Could not open the Terraform state."
+          outputs=$(terraform output -json)
+          if ! jq -e '.webapp_name and .flask_secret_name' <<<"$outputs" > /dev/null; then
+            not_ready "The infrastructure is not created or not upgraded yet."
+          fi
+          jq -r '"ready=true",
+                 "group=\(.resource_group_name.value)",
+                 "name=\(.webapp_name.value)",
+                 "url=\(.webapp_url.value)"' <<<"$outputs" >> "$GITHUB_OUTPUT"
+
+      - name: Build the package
+        if: steps.target.outputs.ready == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/package"
+          cp -R app/. requirements.txt "$RUNNER_TEMP/package/"
+          echo "$BUILD" > "$RUNNER_TEMP/package/VERSION"
+          cd "$RUNNER_TEMP/package"
+          zip -qr ../library-app.zip . -x '*__pycache__*'
+
+      - name: Deploy
+        if: steps.target.outputs.ready == 'true'
+        env:
+          GROUP: ${{ steps.target.outputs.group }}
+          NAME: ${{ steps.target.outputs.name }}
+        run: |
+          az webapp deploy -g "$GROUP" -n "$NAME" --type zip --clean true --restart true \
+            --track-status false --src-path "$RUNNER_TEMP/library-app.zip" -o none
+
+      - name: Check that the new version works
+        id: check
+        if: steps.target.outputs.ready == 'true'
+        env:
+          URL: ${{ steps.target.outputs.url }}
+        run: |
+          for _ in $(seq 1 60); do
+            body=$(curl -sS --max-time 20 "$URL/ready" 2>/dev/null || true)
+            if jq -e --arg v "$BUILD" '.status == "ready" and .version == $v' <<<"$body" > /dev/null 2>&1; then
+              echo "The new version is live and connected to the database."
+              echo "### Web app is live: $URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Waiting for the new version..."
+            sleep 15
+          done
+          echo "::error::The new version did not become ready in time. The app log is in the next step."
+          exit 1
+
+      - name: Show the app log
+        if: failure() && steps.target.outputs.ready == 'true'
+        env:
+          GROUP: ${{ steps.target.outputs.group }}
+          NAME: ${{ steps.target.outputs.name }}
+        run: |
+          az webapp log download -g "$GROUP" -n "$NAME" --log-file "$RUNNER_TEMP/logs.zip"
+          unzip -qo "$RUNNER_TEMP/logs.zip" -d "$RUNNER_TEMP/logs" || true
+          find "$RUNNER_TEMP/logs" -type f -name '*docker.log' -mmin -180 -print \
+            -exec tail -n 150 {} \;

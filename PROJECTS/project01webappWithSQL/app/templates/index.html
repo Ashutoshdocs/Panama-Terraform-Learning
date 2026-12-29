@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block content %}
+<section class="hero mb-4"><h1 class="display-6 fw-bold">Your digital reading room</h1>
+<p class="mb-0">Discover books from Open Library, save your reading list, and open available books at their source.</p></section>
+<form class="input-group mb-4"><input class="form-control form-control-lg" name="q" value="{{q}}" placeholder="Search title, author, subject..."><button class="btn btn-primary px-4">Search</button></form>
+<div class="d-flex justify-content-between align-items-center mb-3"><h2 class="h4">Discover books</h2><span class="muted">Page {{page}} · {{total}} matching records (API estimate)</span></div>
+<div class="row g-4">{% for book in books %}<div class="col-6 col-md-4 col-lg-3"><div class="card book-card">
+{% if book.cover_i %}<img class="card-img-top cover" src="https://covers.openlibrary.org/b/id/{{book.cover_i}}-M.jpg" alt="Book cover">{% else %}<div class="cover d-flex align-items-center justify-content-center muted">Cover unavailable</div>{% endif %}
+<div class="card-body d-flex flex-column"><h3 class="h6">{{book.title}}</h3><p class="small muted">{{(book.author_name or ['Unknown author'])|join(', ')}} · {{book.first_publish_year or 'Year n/a'}}</p>
+<div class="mt-auto d-grid gap-2"><a class="btn btn-outline-primary btn-sm" target="_blank" rel="noopener" href="https://openlibrary.org{{book.key}}">Book details</a>
+{% if current_user.is_authenticated and book.key %}<form class="d-grid" method="post" action="{{url_for('save_book',work_key=book.key[1:])}}"><input type="hidden" name="csrf_token" value="{{csrf_token()}}"><input type="hidden" name="title" value="{{book.title}}"><input type="hidden" name="author" value="{{(book.author_name or [''])[0]}}"><button class="btn btn-primary btn-sm">Save to my books</button></form>{% endif %}
+{% if book.key and book.key.startswith('/works/') %}<a class="btn btn-link btn-sm" href="{{url_for('read_book',work_key=book.key[1:])}}">Read / borrow options</a>{% endif %}</div></div></div></div>
+{% else %}<p>No books found. Try another search.</p>{% endfor %}</div>
+<nav class="mt-4"><ul class="pagination justify-content-center">
+{% if page>1 %}<li class="page-item"><a class="page-link" href="?q={{q|urlencode}}&page={{page-1}}">Previous</a></li>{% endif %}
+{% if page<pages %}<li class="page-item"><a class="page-link" href="?q={{q|urlencode}}&page={{page+1}}">Next</a></li>{% endif %}
+</ul></nav>
+<p class="small muted mt-3">The catalogue is browsable in pages of 20 (up to 1,000 results per query in this demo). Open Library availability and reading rights are controlled by Open Library / Internet Archive.</p>
+{% endblock %}
