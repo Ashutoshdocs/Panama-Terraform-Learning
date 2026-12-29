@@ -5,4 +5,7 @@ terraform {
     random  = { source = "hashicorp/random", version = "~> 3.6" }
   }
 }
-provider "azurerm" { features {} }
+provider "azurerm" {
+
+  features {}
+}
