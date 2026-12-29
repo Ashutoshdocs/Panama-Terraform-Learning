@@ -1,0 +1,190 @@
+data "azurerm_client_config" "current" {}
+
+resource "random_string" "suffix" {
+  length = 6
+  upper = false
+  special = false
+}
+
+locals {
+  name = "${var.project}-${var.environment}-${random_string.suffix.result}"
+  tags = { project = var.project, environment = var.environment, managed_by = "terraform" }
+}
+
+resource "azurerm_resource_group" "rg" {
+  name = "rg-${local.name}"
+  location = var.location
+  tags = local.tags
+}
+
+resource "azurerm_virtual_network" "vnet" {
+  name = "vnet-${local.name}"
+  location = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  address_space = ["10.20.0.0/16"]
+  tags = local.tags
+}
+
+resource "azurerm_subnet" "webapp_integration" {
+  name = "snet-webapp-integration"
+  resource_group_name = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+  address_prefixes = ["10.20.1.0/24"]
+  delegation {
+    name = "appservice-delegation"
+    service_delegation {
+      name = "Microsoft.Web/serverFarms"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/action"]
+    }
+  }
+}
+
+resource "azurerm_subnet" "private_endpoints" {
+  name = "snet-private-endpoints"
+  resource_group_name = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+  address_prefixes = ["10.20.2.0/24"]
+  private_endpoint_network_policies = "Disabled"
+}
+
+resource "azurerm_mssql_server" "sql" {
+  name = "sql-${local.name}"
+  resource_group_name = azurerm_resource_group.rg.name
+  location = azurerm_resource_group.rg.location
+  version = "12.0"
+  administrator_login = var.sql_admin_username
+  administrator_login_password = random_password.sql_admin.result
+  minimum_tls_version = "1.2"
+  public_network_access_enabled = false
+  tags = local.tags
+}
+
+resource "random_password" "sql_admin" {
+  length = 28
+  special = true
+}
+
+resource "azurerm_mssql_database" "db" {
+  name = var.sql_database_name
+  server_id = azurerm_mssql_server.sql.id
+  sku_name = "Basic"
+  max_size_gb = var.sql_max_size_gb
+  zone_redundant = false
+  tags = local.tags
+}
+
+resource "azurerm_private_dns_zone" "sql" {
+  name = "privatelink.database.windows.net"
+  resource_group_name = azurerm_resource_group.rg.name
+  tags = local.tags
+}
+
+resource "azurerm_private_dns_zone_virtual_network_link" "sql" {
+  name = "link-${local.name}"
+  resource_group_name = azurerm_resource_group.rg.name
+  private_dns_zone_name = azurerm_private_dns_zone.sql.name
+  virtual_network_id = azurerm_virtual_network.vnet.id
+  registration_enabled = false
+}
+
+resource "azurerm_private_endpoint" "sql" {
+  name = "pe-sql-${local.name}"
+  location = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  subnet_id = azurerm_subnet.private_endpoints.id
+  private_service_connection {
+    name = "psc-sql-${local.name}"
+    private_connection_resource_id = azurerm_mssql_server.sql.id
+    subresource_names = ["sqlServer"]
+    is_manual_connection = false
+  }
+  private_dns_zone_group {
+    name = "sql-dns-zone-group"
+    private_dns_zone_ids = [azurerm_private_dns_zone.sql.id]
+  }
+  tags = local.tags
+}
+
+resource "azurerm_key_vault" "kv" {
+  name = substr("kv-${local.name}", 0, 24)
+  location = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  tenant_id = data.azurerm_client_config.current.tenant_id
+  sku_name = "standard"
+  enable_rbac_authorization = true
+  purge_protection_enabled = false
+  soft_delete_retention_days = 7
+  tags = local.tags
+}
+
+resource "azurerm_service_plan" "plan" {
+  name = "asp-${local.name}"
+  location = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  os_type = "Linux"
+  sku_name = var.app_service_sku
+  tags = local.tags
+}
+
+resource "azurerm_linux_web_app" "web" {
+  name = "app-${local.name}"
+  location = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  service_plan_id = azurerm_service_plan.plan.id
+  https_only = true
+  public_network_access_enabled = true
+  identity { type = "SystemAssigned" }
+  site_config {
+    always_on = true
+    application_stack { python_version = "3.12" }
+    minimum_tls_version = "1.2"
+    ftps_state = "Disabled"
+    app_command_line = "gunicorn --bind=0.0.0.0:8000 --timeout 600 app:app"
+  }
+  app_settings = {
+    "SCM_DO_BUILD_DURING_DEPLOYMENT" = "true"
+    "ENABLE_ORYX_BUILD" = "true"
+    "KEY_VAULT_URI" = azurerm_key_vault.kv.vault_uri
+    "OPENLIBRARY_CONTACT_EMAIL" = var.openlibrary_contact_email
+    "WEBSITE_RUN_FROM_PACKAGE" = "0"
+  }
+  tags = local.tags
+}
+
+resource "azurerm_app_service_virtual_network_swift_connection" "vnet" {
+  app_service_id = azurerm_linux_web_app.web.id
+  subnet_id = azurerm_subnet.webapp_integration.id
+}
+
+resource "azurerm_role_assignment" "terraform_kv_secrets_officer" {
+  scope = azurerm_key_vault.kv.id
+  role_definition_name = "Key Vault Secrets Officer"
+  principal_id = data.azurerm_client_config.current.object_id
+}
+
+resource "azurerm_role_assignment" "web_kv_secrets" {
+  scope = azurerm_key_vault.kv.id
+  role_definition_name = "Key Vault Secrets User"
+  principal_id = azurerm_linux_web_app.web.identity[0].principal_id
+}
+
+resource "azurerm_key_vault_secret" "sql_connection" {
+  name = "sql-connection-string"
+  key_vault_id = azurerm_key_vault.kv.id
+  value = "mssql+pyodbc://${var.sql_admin_username}:${urlencode(random_password.sql_admin.result)}@${azurerm_mssql_server.sql.fully_qualified_domain_name}:1433/${azurerm_mssql_database.db.name}?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+  depends_on = [azurerm_role_assignment.web_kv_secrets, azurerm_role_assignment.terraform_kv_secrets_officer]
+}
+
+resource "azurerm_key_vault_secret" "sql_server" {
+  name = "sql-server"
+  key_vault_id = azurerm_key_vault.kv.id
+  value = azurerm_mssql_server.sql.fully_qualified_domain_name
+  depends_on = [azurerm_role_assignment.web_kv_secrets, azurerm_role_assignment.terraform_kv_secrets_officer]
+}
+
+resource "azurerm_key_vault_secret" "sql_database" {
+  name = "sql-database"
+  key_vault_id = azurerm_key_vault.kv.id
+  value = azurerm_mssql_database.db.name
+  depends_on = [azurerm_role_assignment.web_kv_secrets, azurerm_role_assignment.terraform_kv_secrets_officer]
+}

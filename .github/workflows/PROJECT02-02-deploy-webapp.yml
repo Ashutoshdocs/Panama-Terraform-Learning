@@ -1,0 +1,41 @@
+name: 02 - Deploy Library Web App
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "app/**"
+      - "requirements.txt"
+      - ".github/workflows/02-deploy-webapp.yml"
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m compileall -q app
+      - name: Azure login with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy to App Service
+        run: |
+          cd app
+          zip -r ../library-app.zip . ../requirements.txt
+          cd ..
+          az webapp deploy --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --name "${{ vars.AZURE_WEBAPP_NAME }}" \
+            --src-path library-app.zip --type zip
