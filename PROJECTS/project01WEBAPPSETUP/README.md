@@ -90,6 +90,7 @@ In GitHub: **Settings → Secrets and variables → Actions → Secrets**, add:
 | `TF_STATE_RESOURCE_GROUP` | Resource group containing the state storage account |
 | `TF_STATE_STORAGE_ACCOUNT` | Globally unique state storage account name |
 | `TF_STATE_CONTAINER` | Existing private container, e.g. `tfstate` |
+|`OPENLIBRARY_CONTACT_EMAIL`| Emailid |
 
 Bootstrap the backend once (example Azure CLI; choose a globally unique storage account name):
 
