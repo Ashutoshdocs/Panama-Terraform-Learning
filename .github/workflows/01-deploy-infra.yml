@@ -1,33 +1,20 @@
-name: Project 01 - Library Web App
+name: 01 - Deploy Azure Infrastructure
 
-# One workflow for everything. Actions > this workflow > Run workflow, then pick an action:
-#   deploy everything  state storage, tests, infrastructure, then the app
-#   plan only          show the infrastructure changes without making them
-#   app only           test and deploy the app (also runs by itself when app files change on main)
-#   destroy            delete everything, including user data; state storage is kept
+# Creates the Terraform state storage if it is missing, then applies Terraform.
+# Run this first, then run 02 to deploy the app.
 
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: "What to do"
+        description: "apply = make the changes, plan = only show them"
         type: choice
-        options: [deploy everything, plan only, app only, destroy]
-        default: deploy everything
+        options: [apply, plan]
+        default: apply
       allow_data_loss:
-        description: "Allow a deploy to delete or replace the database, Key Vault or resource group"
+        description: "Allow deleting or replacing the database, Key Vault or resource group"
         type: boolean
         default: false
-      confirm_destroy:
-        description: "Only for destroy: type DESTROY"
-        type: string
-        required: false
-  push:
-    branches: [main]
-    paths:
-      - PROJECTS/project01WEBAPPSETUP/app/**
-      - PROJECTS/project01WEBAPPSETUP/tests/**
-      - PROJECTS/project01WEBAPPSETUP/requirements*.txt
 
 permissions:
   contents: read
@@ -52,12 +39,10 @@ env:
   STATE_SA: ${{ secrets.TF_STATE_STORAGE_ACCOUNT }}
   STATE_CONTAINER: ${{ secrets.TF_STATE_CONTAINER }}
   STATE_KEY: ${{ vars.TF_STATE_KEY || 'project01webappsetup-dev.tfstate' }}
-  BUILD: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   bootstrap:
     name: Prepare state storage
-    if: inputs.action == 'deploy everything' || inputs.action == 'plan only'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -148,25 +133,9 @@ jobs:
           echo "::error::State storage is still not readable. Check its firewall settings, then re-run."
           exit 1
 
-  test:
-    name: Test
-    if: inputs.action != 'destroy'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: PROJECTS/project01WEBAPPSETUP
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: python -m pytest -q tests
-
   terraform:
     name: Terraform
-    needs: [bootstrap, test]
+    needs: bootstrap
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -272,11 +241,11 @@ jobs:
           fi
 
       - name: Apply
-        if: inputs.action == 'deploy everything'
+        if: inputs.action == 'apply'
         run: |
           terraform apply tfplan
           {
-            echo "### Deployed"
+            echo "### Infrastructure is ready. Next: run 02 - Deploy Library Web App"
             echo "- Website: $(terraform output -raw webapp_url)"
             echo "- Resource group: $(terraform output -raw resource_group_name)"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -284,141 +253,3 @@ jobs:
       - name: Delete the plan file
         if: always()
         run: rm -f tfplan plan.json
-
-  deploy:
-    name: Deploy
-    needs: [test, terraform]
-    # After Terraform for a full deploy; straight after the tests for an app-only one.
-    if: >-
-      !cancelled() && needs.test.result == 'success' &&
-      (needs.terraform.result == 'success' && inputs.action == 'deploy everything' ||
-      github.event_name == 'push' || inputs.action == 'app only')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: PROJECTS/project01WEBAPPSETUP
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.17.3
-          terraform_wrapper: false
-
-      - name: Sign in to Azure
-        uses: azure/login@v3
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Find the web app
-        id: target
-        working-directory: PROJECTS/project01WEBAPPSETUP/infra
-        run: |
-          not_ready() {
-            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-              echo "::notice::$1 Skipping this deploy. Run this workflow with 'deploy everything'."
-              echo "ready=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "::error::$1 Run this workflow with 'deploy everything' first."
-            exit 1
-          }
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=$STATE_RG" \
-            -backend-config="storage_account_name=$STATE_SA" \
-            -backend-config="container_name=$STATE_CONTAINER" \
-            -backend-config="key=$STATE_KEY" || not_ready "Could not open the Terraform state."
-          outputs=$(terraform output -json)
-          if ! jq -e '.webapp_name and .flask_secret_name' <<<"$outputs" > /dev/null; then
-            not_ready "The infrastructure is not created or not upgraded yet."
-          fi
-          jq -r '"ready=true",
-                 "group=\(.resource_group_name.value)",
-                 "name=\(.webapp_name.value)",
-                 "url=\(.webapp_url.value)"' <<<"$outputs" >> "$GITHUB_OUTPUT"
-
-      - name: Build the package
-        if: steps.target.outputs.ready == 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/package"
-          cp -R app/. requirements.txt "$RUNNER_TEMP/package/"
-          echo "$BUILD" > "$RUNNER_TEMP/package/VERSION"
-          cd "$RUNNER_TEMP/package"
-          zip -qr ../library-app.zip . -x '*__pycache__*'
-
-      - name: Deploy
-        if: steps.target.outputs.ready == 'true'
-        env:
-          GROUP: ${{ steps.target.outputs.group }}
-          NAME: ${{ steps.target.outputs.name }}
-        run: |
-          az webapp deploy -g "$GROUP" -n "$NAME" --type zip --clean true --restart true \
-            --track-status false --src-path "$RUNNER_TEMP/library-app.zip" -o none
-
-      - name: Check that the new version works
-        id: check
-        if: steps.target.outputs.ready == 'true'
-        env:
-          URL: ${{ steps.target.outputs.url }}
-        run: |
-          for _ in $(seq 1 60); do
-            body=$(curl -sS --max-time 20 "$URL/ready" 2>/dev/null || true)
-            if jq -e --arg v "$BUILD" '.status == "ready" and .version == $v' <<<"$body" > /dev/null 2>&1; then
-              echo "The new version is live and connected to the database."
-              echo "### Web app is live: $URL" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "Waiting for the new version..."
-            sleep 15
-          done
-          echo "::error::The new version did not become ready in time. The app log is in the next step."
-          exit 1
-
-      - name: Show the app log
-        if: failure() && steps.target.outputs.ready == 'true'
-        env:
-          GROUP: ${{ steps.target.outputs.group }}
-          NAME: ${{ steps.target.outputs.name }}
-        run: |
-          az webapp log download -g "$GROUP" -n "$NAME" --log-file "$RUNNER_TEMP/logs.zip"
-          unzip -qo "$RUNNER_TEMP/logs.zip" -d "$RUNNER_TEMP/logs" || true
-          find "$RUNNER_TEMP/logs" -type f -name '*docker.log' -mmin -180 -print \
-            -exec tail -n 150 {} \;
-
-  destroy:
-    name: Destroy
-    if: inputs.action == 'destroy'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: PROJECTS/project01WEBAPPSETUP/infra
-    steps:
-      - name: Check the confirmation
-        working-directory: .
-        env:
-          CONFIRM: ${{ inputs.confirm_destroy }}
-        run: |
-          if [ "$CONFIRM" != "DESTROY" ]; then
-            echo "::error::Nothing was deleted. To delete everything, type DESTROY in the confirmation box."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v7
-
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.17.3
-          terraform_wrapper: false
-
-      - name: Destroy
-        run: |
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=$STATE_RG" \
-            -backend-config="storage_account_name=$STATE_SA" \
-            -backend-config="container_name=$STATE_CONTAINER" \
-            -backend-config="key=$STATE_KEY"
-          terraform destroy -auto-approve
