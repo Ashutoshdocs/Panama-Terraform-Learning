@@ -16,12 +16,12 @@ permissions:
   id-token: write
   contents: read
 
-# Prevent simultaneous Terraform operations
+# Prevent simultaneous Terraform executions
 concurrency:
   group: project01webappsetup-terraform
   cancel-in-progress: false
 
-# Azure authentication and Terraform settings
+# Azure authentication
 env:
   ARM_USE_OIDC: true
   ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -57,7 +57,7 @@ jobs:
           terraform_version: 1.9.8
 
       # --------------------------------
-      # 3. Azure Login
+      # 3. Azure Login using OIDC
       # --------------------------------
 
       - name: Azure Login
@@ -84,13 +84,14 @@ jobs:
       - name: Terraform Init
         run: |
           terraform init \
+            -input=false \
             -backend-config="resource_group_name=${{ secrets.TF_STATE_RESOURCE_GROUP }}" \
             -backend-config="storage_account_name=${{ secrets.TF_STATE_STORAGE_ACCOUNT }}" \
             -backend-config="container_name=${{ secrets.TF_STATE_CONTAINER }}" \
             -backend-config="key=project01webappsetup-dev.tfstate"
 
       # --------------------------------
-      # 6. Terraform Format
+      # 6. Terraform Format Check
       # --------------------------------
 
       - name: Terraform Format Check
@@ -111,6 +112,7 @@ jobs:
         env:
           TF_LOG: INFO
           TF_IN_AUTOMATION: true
+          TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
         run: |
           echo "Starting Terraform Plan..."
           date -u
@@ -132,6 +134,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           TF_IN_AUTOMATION: true
+          TF_VAR_openlibrary_contact_email: ${{ secrets.OPENLIBRARY_CONTACT_EMAIL }}
         run: |
           terraform apply \
             -input=false \
