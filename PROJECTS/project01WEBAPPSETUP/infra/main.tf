@@ -1,4 +1,3 @@
-
 data "azurerm_client_config" "current" {}
 
 resource "random_string" "suffix" {
@@ -10,6 +9,12 @@ resource "random_string" "suffix" {
 resource "random_password" "sql_admin" {
   length  = 28
   special = true
+}
+
+# Signs login sessions. Generated once and kept in Key Vault.
+resource "random_password" "flask_secret" {
+  length  = 64
+  special = false
 }
 
 locals {
@@ -187,6 +192,16 @@ resource "azurerm_role_assignment" "terraform_kv_secrets_officer" {
   principal_id         = data.azurerm_client_config.current.object_id
 }
 
+# Azure role assignments take a little while to become active.
+# Without this wait, the first run can fail with 403 when writing secrets.
+resource "time_sleep" "kv_role_propagation" {
+  create_duration = "90s"
+
+  triggers = {
+    role_assignment = azurerm_role_assignment.terraform_kv_secrets_officer.id
+  }
+}
+
 # -----------------------------
 # App Service Plan
 # -----------------------------
@@ -217,6 +232,10 @@ resource "azurerm_linux_web_app" "web" {
 
   public_network_access_enabled = true
 
+  # Deployments use Microsoft Entra sign-in only, never a publish password.
+  webdeploy_publish_basic_authentication_enabled = false
+  ftp_publish_basic_authentication_enabled       = false
+
   identity {
     type = "SystemAssigned"
   }
@@ -230,8 +249,12 @@ resource "azurerm_linux_web_app" "web" {
 
     minimum_tls_version = "1.2"
     ftps_state          = "Disabled"
+    http2_enabled       = true
 
-    app_command_line = "gunicorn --bind=0.0.0.0:8000 --timeout 600 app:app"
+    health_check_path                 = "/health"
+    health_check_eviction_time_in_min = 10
+
+    app_command_line = "gunicorn --bind=0.0.0.0:8000 --workers 1 --threads 8 --timeout 600 --access-logfile - app:app"
   }
 
   app_settings = {
@@ -240,9 +263,31 @@ resource "azurerm_linux_web_app" "web" {
     KEY_VAULT_URI                  = azurerm_key_vault.kv.vault_uri
     OPENLIBRARY_CONTACT_EMAIL      = var.openlibrary_contact_email
     WEBSITE_RUN_FROM_PACKAGE       = "0"
+
+    # First start waits for Key Vault access and the database.
+    WEBSITES_CONTAINER_START_TIME_LIMIT = "600"
+  }
+
+  logs {
+    application_logs {
+      file_system_level = "Information"
+    }
+
+    http_logs {
+      file_system {
+        retention_in_days = 7
+        retention_in_mb   = 35
+      }
+    }
   }
 
   tags = local.tags
+
+  # VNet integration is managed by the separate resource below. Without this,
+  # a later apply would disconnect the app from the private database.
+  lifecycle {
+    ignore_changes = [virtual_network_subnet_id]
+  }
 }
 
 # -----------------------------
@@ -276,7 +321,7 @@ resource "azurerm_key_vault_secret" "sql_connection" {
   value = "mssql+pyodbc://${var.sql_admin_username}:${urlencode(random_password.sql_admin.result)}@${azurerm_mssql_server.sql.fully_qualified_domain_name}:1433/${azurerm_mssql_database.db.name}?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
 
   depends_on = [
-    azurerm_role_assignment.terraform_kv_secrets_officer
+    time_sleep.kv_role_propagation
   ]
 }
 
@@ -287,7 +332,7 @@ resource "azurerm_key_vault_secret" "sql_server" {
   value = azurerm_mssql_server.sql.fully_qualified_domain_name
 
   depends_on = [
-    azurerm_role_assignment.terraform_kv_secrets_officer
+    time_sleep.kv_role_propagation
   ]
 }
 
@@ -298,6 +343,17 @@ resource "azurerm_key_vault_secret" "sql_database" {
   value = azurerm_mssql_database.db.name
 
   depends_on = [
-    azurerm_role_assignment.terraform_kv_secrets_officer
+    time_sleep.kv_role_propagation
+  ]
+}
+
+resource "azurerm_key_vault_secret" "flask_secret" {
+  name         = "flask-secret-key"
+  key_vault_id = azurerm_key_vault.kv.id
+
+  value = random_password.flask_secret.result
+
+  depends_on = [
+    time_sleep.kv_role_propagation
   ]
 }

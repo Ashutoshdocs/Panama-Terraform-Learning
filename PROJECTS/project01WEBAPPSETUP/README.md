@@ -1,168 +1,76 @@
 # Project 01 – Azure Digital Book Library
 
-**Repository/folder target:** `PROJECTS/project01WEBAPPSETUP`
+A Flask digital library on Azure App Service with a private Azure SQL database.
+Everything is created, updated and deleted from **GitHub Actions**. Nothing runs on your computer.
 
-A training project that provisions Azure infrastructure with Terraform and deploys a Flask digital library using two GitHub Actions workflows.
+## Workflows
+
+GitHub only runs workflows from `.github/workflows` at the **top of the repository**, not from inside this project folder.
+
+| Workflow | When to use it |
+|---|---|
+| `00 - Bootstrap Terraform State` | Called by 01. Creates the state storage if it is missing. |
+| `01 - Deploy Azure Infrastructure` | **The main button.** Applies Terraform, then deploys the app. Choose `plan` to preview only. |
+| `02 - Deploy Library Web App` | Runs by itself when app files change on `main`. Tests, deploys, then checks the live site and database. |
+| `03 - Destroy Azure Infrastructure` | Deletes everything, including user data. You must type `DESTROY`. |
+
+Workflow 01 stops without changing anything if the plan would delete or replace the database, Key Vault or resource group, unless you tick `allow_data_loss`.
+
+## One-time setup (all in the browser)
+
+### Azure portal
+
+1. **Microsoft Entra ID → App registrations → New registration.** Note the client ID and tenant ID.
+2. In that app: **Certificates & secrets → Federated credentials → Add → GitHub Actions.** Enter your organization, repository, entity type **Branch**, and branch `main`.
+3. **Subscriptions → your subscription → Access control (IAM).** Give the app **Contributor** and **User Access Administrator**. The second is needed because Terraform assigns Key Vault roles.
+
+### GitHub
+
+**Settings → Secrets and variables → Actions → Secrets:**
+
+| Secret | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | App registration client ID |
+| `AZURE_TENANT_ID` | Tenant ID |
+| `AZURE_SUBSCRIPTION_ID` | Subscription ID |
+| `TF_STATE_RESOURCE_GROUP` | Resource group for state, such as `rg-tfstate` |
+| `TF_STATE_STORAGE_ACCOUNT` | Globally unique name, 3–24 lowercase letters and digits |
+| `TF_STATE_CONTAINER` | Container name, such as `tfstate` |
+| `OPENLIBRARY_CONTACT_EMAIL` | Contact email sent to Open Library |
+
+`AZURE_RESOURCE_GROUP` and `AZURE_WEBAPP_NAME` are no longer used; the workflow reads them from Terraform.
+
+If your state file is not called `project01webappsetup-dev.tfstate`, add a repository **variable** named `TF_STATE_KEY` with its name.
+
+## Changing settings
+
+Edit the defaults in `infra/variables.tf` on GitHub, then run workflow 01. Changing `project`, `environment` or `location` replaces the resources and loses the data.
 
 ## Architecture
 
-- Azure App Service for Linux (small **B1** plan by default; configurable).
-- App Service regional VNet Integration into `snet-webapp-integration`.
-- Azure SQL Database **Basic** tier (5 DTU) with public network access disabled.
-- SQL Private Endpoint in `snet-private-endpoints` and `privatelink.database.windows.net` private DNS linked to the VNet.
-- System-assigned managed identity on the Web App.
-- Azure Key Vault with RBAC; the Web App identity receives **Key Vault Secrets User**.
-- Terraform creates SQL credentials and stores the SQL connection string and connection metadata as Key Vault secrets.
-- Flask app reads the connection string from Key Vault at runtime using `DefaultAzureCredential` (managed identity in Azure).
-- Open Library Search API supplies paginated book discovery. Accounts and reading lists are stored in Azure SQL.
-
 ```text
-Browser
-   | HTTPS
-   v
-Azure App Service (Flask, public ingress)
-   | System-assigned managed identity
-   +------> Azure Key Vault (get SQL connection secret)
-   |
-   | Regional VNet Integration (outbound)
-   v
-VNet 10.20.0.0/16
-   +-- Integration subnet 10.20.1.0/24
-   +-- Private endpoint subnet 10.20.2.0/24
-             |
-             v
-       SQL Private Endpoint ---> Azure SQL Database (Basic)
+Browser --HTTPS--> App Service (Flask, B1)
+                     |-- managed identity --> Key Vault (SQL connection, session key)
+                     |-- VNet integration --> SQL private endpoint --> Azure SQL (Basic)
+                     '-- HTTPS -------------> Open Library Search API
 ```
 
-## Book catalogue and reading rights
+- `/health` says the app is running. `/ready` also checks the database.
+- Book search shows 20 results a page, up to 50 pages. Reading and borrowing happen on Open Library, under its rules.
 
-The app displays search results in pages of 20 and supports up to 1,000 results for a query (50 pages). It does **not** download or copy 1,000 books. Open Library's API is a discovery/metadata service, not a bulk metadata backend; this app makes human-initiated searches and links to the source. Full-text access or borrowing is decided by Open Library / Internet Archive and may require their own account or availability. The app does not bypass lending, copyright, or access restrictions.
+## If a run fails
 
-Open Library docs:
-- API overview: https://openlibrary.org/developers/api
-- Search API: https://openlibrary.org/dev/docs/api/search
-
-Set a real contact email in `infra/terraform.tfvars`; Open Library asks API users to identify their application and cache/use requests responsibly.
-
-## Repository layout
-
-```text
-PROJECTS/project01WEBAPPSETUP/
-├── .github/workflows/
-│   ├── 01-deploy-infra.yml
-│   └── 02-deploy-webapp.yml
-├── app/
-│   ├── app.py
-│   ├── startup.txt
-│   └── templates/
-├── infra/
-│   ├── main.tf
-│   ├── variables.tf
-│   ├── outputs.tf
-│   └── versions.tf
-├── requirements.txt
-└── README.md
-```
-
-## Before you run it
-
-### 1. Azure prerequisites
-
-1. Create an Azure subscription.
-2. Create an Entra ID app registration/service principal for GitHub Actions.
-3. Configure a **GitHub OIDC federated credential** for your repository. Recommended subjects:
-   - Branch: `repo:YOUR_ORG/YOUR_REPO:ref:refs/heads/main`
-   - GitHub environment (if used): `repo:YOUR_ORG/YOUR_REPO:environment:production`
-4. Assign the service principal sufficient permissions to create the resource group resources (for this demo, Contributor at subscription scope, plus User Access Administrator or Owner to create role assignments). Use least privilege in production.
-5. Create a dedicated Azure Storage account and private blob container for Terraform state **before** running the infrastructure workflow. The workflow is configured for an AzureRM remote backend; state is persistent and locked by Azure Blob leases.
-
-### 2. GitHub repository variables
-
-In GitHub: **Settings → Secrets and variables → Actions → Secrets**, add:
-
-| Secrets | Value |
+| Message | Fix |
 |---|---|
-| `AZURE_CLIENT_ID` | Entra application/client ID used for OIDC |
-| `AZURE_TENANT_ID` | Entra tenant ID |
-| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
-| `AZURE_RESOURCE_GROUP` | Terraform output `resource_group_name` |
-| `AZURE_WEBAPP_NAME` | Terraform output `webapp_name` |
-| `TF_STATE_RESOURCE_GROUP` | Resource group containing the state storage account |
-| `TF_STATE_STORAGE_ACCOUNT` | Globally unique state storage account name |
-| `TF_STATE_CONTAINER` | Existing private container, e.g. `tfstate` |
-|`OPENLIBRARY_CONTACT_EMAIL`| Emailid |
+| `AADSTS700213` or "No matching federated identity record" | The federated credential's subject must exactly match the "subject claim" printed in the sign-in step's log. |
+| "cannot assign roles" or `AuthorizationFailed` on role assignments | Add **User Access Administrator** to the app registration, as above. |
+| "state file ... is empty" | Azure already has this project under another state file. Set `TF_STATE_KEY` as the message explains. |
+| "Error acquiring the state lock" | An earlier run was cut off. In the portal, open the state file in the storage account and choose **Break lease**, once no run is in progress. |
+| "No SQL Server ODBC driver" | Keep `python_version = "3.12"`. Microsoft's Python 3.14 image does not include the driver. |
 
-Bootstrap the backend once (example Azure CLI; choose a globally unique storage account name):
+## Limits of this training setup
 
-```bash
-az group create -n rg-tfstate -l centralindia
-az storage account create -g rg-tfstate -n <unique-tfstate-account> -l centralindia --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2
-az storage container create --account-name <unique-tfstate-account> --name tfstate --auth-mode login
-```
-
-Grant the GitHub OIDC deployment identity **Storage Blob Data Contributor** on the state storage account (in addition to the Azure resource deployment permissions). Set the three `TF_STATE_*` repository variables above. Keep the state account access restricted; enable blob versioning and soft delete.
-
-No client secret or publish profile is required. GitHub authenticates with OIDC. For a production workflow, protect the `main` branch and use GitHub Environments with approvals.
-
-### 3. Configure Terraform
-
-```bash
-cd infra
-cp terraform.tfvars.example terraform.tfvars
-# Edit terraform.tfvars and set your Open Library contact email.
-terraform init \\
-  -backend-config="resource_group_name=<state-resource-group>" \\
-  -backend-config="storage_account_name=<state-storage-account>" \\
-  -backend-config="container_name=<state-container>" \\
-  -backend-config="key=project01webappsetup-dev.tfstate"
-terraform fmt -recursive
-terraform validate
-terraform plan
-terraform apply
-```
-
-The SQL administrator password is generated by Terraform and stored in Key Vault. Do not output it, commit it, or print it in CI logs. Terraform state contains sensitive values, including the generated password and secret payloads. The workflow stores state in the pre-created Azure Storage backend. Protect the state account as a secret, restrict RBAC, and enable versioning/soft delete.
-
-After apply, capture the outputs and set the GitHub variables `AZURE_RESOURCE_GROUP` and `AZURE_WEBAPP_NAME`.
-
-### 4. Deploy the application
-
-Push the repository to GitHub. Run **Actions → 01 - Deploy Azure Infrastructure** first. Then run **Actions → 02 - Deploy Library Web App**.
-
-The app deployment workflow uses Azure OIDC and `az webapp deploy`. App Service remote build is enabled. Confirm `requirements.txt` is included in the deployed package and the startup command is configured as:
-
-```bash
-gunicorn --bind=0.0.0.0:8000 --timeout 600 app:app
-```
-
-If required, configure the App Service startup command in **Azure Portal → App Service → Configuration → General settings**.
-
-### 5. Test
-
-1. Open the `webapp_url` Terraform output.
-2. Register a user with a strong password.
-3. Search for a book/author (for example, `Sherlock Holmes`).
-4. Save a title to **My Books**.
-5. Select **Read / borrow options**. The app opens the Open Library work page; actual reading availability is controlled by Open Library.
-
-## Important implementation notes / production hardening
-
-- **Networking:** App Service VNet Integration is outbound connectivity, not private inbound access to the website. The Web App remains publicly reachable over HTTPS in this training design. SQL is private-only. If private website ingress is required, add an App Service Private Endpoint, private DNS (`privatelink.azurewebsites.net`), and disable public network access.
-- **VNet Integration:** The integration subnet is delegated to `Microsoft.Web/serverFarms`. The SQL private endpoint is placed in a separate subnet.
-- **DNS:** The private DNS zone is linked to the VNet. App Service VNet Integration must have route-all/DNS behavior configured appropriately if custom DNS or forced tunnelling is later introduced. Validate name resolution from the app environment.
-- **SQL driver:** The sample uses `pyodbc` with Microsoft ODBC Driver 18 for SQL Server. Confirm the selected App Service Python image includes the driver. If it does not, use a custom container image with ODBC Driver 18 installed, or switch to a supported Azure SQL Python driver approach.
-- **Database tier:** Basic is a low-cost development tier with limited compute/storage and is not sized for production concurrency. Review current regional pricing and service limits before deployment.
-- **Secrets:** `DefaultAzureCredential` uses the App Service managed identity in Azure. Locally, authenticate with `az login` and grant your developer identity Key Vault Secrets User. Never place passwords in source code or GitHub variables.
-- **App secret key:** For production, generate a strong Flask `FLASK_SECRET_KEY` and store it in Key Vault as well. Add session-cookie security flags, CSRF protection, rate limiting, email verification, password reset, and account lockout before exposing the app to real users.
-- **Schema migrations:** `db.create_all()` is used only to bootstrap this small demo. Use Flask-Migrate/Alembic for production schema evolution.
-- **Reliability:** Add App Service health checks, Application Insights, SQL auditing, backups/long-term retention, and alerts.
-- **Terraform state:** Never store production state in an ephemeral GitHub runner. Use Azure Storage remote state and tightly restrict access.
-
-## Tear down
-
-```bash
-cd infra
-terraform destroy
-```
-
-Keep the Terraform state until destroy completes. Key Vault soft-delete behavior may retain the vault name temporarily.
+- The website is public; only the database is private.
+- There is no login rate limiting, email verification or password reset yet. Add them before opening it to real users.
+- The app creates its tables with `db.create_all()`, which does not change existing tables. Use Flask-Migrate if the schema needs to change.
+- Terraform state contains passwords. Keep access to the state storage account restricted.

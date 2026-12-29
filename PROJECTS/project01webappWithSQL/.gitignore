@@ -1,9 +1,0 @@
-.terraform/
-*.tfstate*
-*.tfplan
-terraform.tfvars
-__pycache__/
-*.pyc
-.env
-venv/
-library-app.zip

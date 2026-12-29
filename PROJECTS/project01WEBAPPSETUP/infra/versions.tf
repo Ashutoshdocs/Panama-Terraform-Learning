@@ -1,11 +1,23 @@
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.9.0"
+
   required_providers {
-    azurerm = { source = "hashicorp/azurerm", version = "~> 4.0" }
-    random  = { source = "hashicorp/random", version = "~> 3.6" }
+    # Stay on 4.x: 5.x has breaking changes for this configuration.
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.81.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.9"
+    }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.14"
+    }
   }
 }
-provider "azurerm" {
 
+provider "azurerm" {
   features {}
 }
