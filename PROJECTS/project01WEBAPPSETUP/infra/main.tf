@@ -164,7 +164,7 @@ resource "azurerm_private_endpoint" "sql" {
 # -----------------------------
 
 resource "azurerm_key_vault" "kv" {
-  name = substr("kv-${local.name}", 0, 24)
+  name = "kv-${substr(replace(var.project, "-", ""), 0, 8)}-${var.environment}-${random_string.suffix.result}"
 
   location            = azurerm_resource_group.rg.location
   resource_group_name = azurerm_resource_group.rg.name
