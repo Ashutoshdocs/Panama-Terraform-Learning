@@ -5,16 +5,14 @@ Everything is created, updated and deleted from **GitHub Actions**. Nothing runs
 
 ## Workflows
 
-GitHub only runs workflows from `.github/workflows` at the **top of the repository**, not from inside this project folder.
+Both files must be in `.github/workflows` at the **top of the repository**, not inside this project folder.
 
-| Workflow | When to use it |
+| Workflow | What it does |
 |---|---|
-| `00 - Bootstrap Terraform State` | Called by 01. Creates the state storage if it is missing. |
-| `01 - Deploy Azure Infrastructure` | **The main button.** Applies Terraform, then deploys the app. Choose `plan` to preview only. |
-| `02 - Deploy Library Web App` | Runs by itself when app files change on `main`. Tests, deploys, then checks the live site and database. |
-| `03 - Destroy Azure Infrastructure` | Deletes everything, including user data. You must type `DESTROY`. |
+| `01 - Deploy Azure Infrastructure` | Creates the Terraform state storage if it is missing, then applies Terraform. Choose `plan` to preview only. |
+| `02 - Deploy Library Web App` | Tests and deploys the app, then checks the live site and database. Also runs by itself when app files change on `main`. |
 
-Workflow 01 stops without changing anything if the plan would delete or replace the database, Key Vault or resource group, unless you tick `allow_data_loss`.
+Run 01 first, then 02. Workflow 01 stops without changing the infrastructure if the plan would delete or replace the database, Key Vault or resource group, unless you tick `allow_data_loss`.
 
 ## One-time setup (all in the browser)
 
@@ -45,6 +43,10 @@ If your state file is not called `project01webappsetup-dev.tfstate`, add a repos
 ## Changing settings
 
 Edit the defaults in `infra/variables.tf` on GitHub, then run workflow 01. Changing `project`, `environment` or `location` replaces the resources and loses the data.
+
+## Deleting everything
+
+In the Azure portal, delete the resource group named `rg-project01webappsetup-dev-...`. This permanently deletes the app and all user data.
 
 ## Architecture
 
