@@ -110,13 +110,29 @@ jobs:
           zip -qr ../library-app.zip . -x '*__pycache__*'
 
       - name: Deploy
+        shell: bash
         if: steps.target.outputs.ready == 'true'
         env:
           GROUP: ${{ steps.target.outputs.group }}
           NAME: ${{ steps.target.outputs.name }}
         run: |
-          az webapp deploy -g "$GROUP" -n "$NAME" --type zip --clean true --restart true \
-            --track-status false --src-path "$RUNNER_TEMP/library-app.zip" -o none
+          # --async true: Azure accepts the package at once and the CLI then polls the build.
+          # Without it, one request stays open for the whole build and times out (HTTP 504).
+          for attempt in 1 2 3 4 5; do
+            if az webapp deploy -g "$GROUP" -n "$NAME" --type zip --clean true --restart true \
+                 --async true --track-status false \
+                 --src-path "$RUNNER_TEMP/library-app.zip" -o none 2>&1 | tee "$RUNNER_TEMP/deploy.log"; then
+              exit 0
+            fi
+            # Only wait and retry when an earlier build is still running.
+            if ! grep -qE 'Another deployment is in progress|HTTP_409|HTTP 409' "$RUNNER_TEMP/deploy.log"; then
+              exit 1
+            fi
+            echo "An earlier deployment is still running (attempt $attempt of 5). Waiting..."
+            sleep 60
+          done
+          echo "::error::An earlier deployment is still running. Re-run this workflow in a few minutes."
+          exit 1
 
       - name: Check that the new version works
         id: check
@@ -137,12 +153,15 @@ jobs:
           echo "::error::The new version did not become ready in time. The app log is in the next step."
           exit 1
 
-      - name: Show the app log
+      - name: Show the build and app logs
         if: failure() && steps.target.outputs.ready == 'true'
         env:
           GROUP: ${{ steps.target.outputs.group }}
           NAME: ${{ steps.target.outputs.name }}
         run: |
+          echo "===== Build log ====="
+          az webapp log deployment show -g "$GROUP" -n "$NAME" --query "[].message" -o tsv || true
+          echo "===== App log ====="
           az webapp log download -g "$GROUP" -n "$NAME" --log-file "$RUNNER_TEMP/logs.zip"
           unzip -qo "$RUNNER_TEMP/logs.zip" -d "$RUNNER_TEMP/logs" || true
           find "$RUNNER_TEMP/logs" -type f -name '*docker.log' -mmin -180 -print \
