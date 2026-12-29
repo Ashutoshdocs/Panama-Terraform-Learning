@@ -11,10 +11,17 @@ on:
       - "PROJECTS/project01WEBAPPSETUP/infra/**"
       - ".github/workflows/01-deploy-infra.yml"
 
+# GitHub OIDC permissions
 permissions:
   id-token: write
   contents: read
 
+# Prevent simultaneous Terraform operations
+concurrency:
+  group: project01webappsetup-terraform
+  cancel-in-progress: false
+
+# Azure authentication and Terraform settings
 env:
   ARM_USE_OIDC: true
   ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -23,20 +30,35 @@ env:
 
 jobs:
   terraform:
+    name: Terraform Infrastructure Deployment
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     defaults:
       run:
         working-directory: PROJECTS/project01WEBAPPSETUP/infra
 
     steps:
+
+      # --------------------------------
+      # 1. Checkout Repository
+      # --------------------------------
+
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      # --------------------------------
+      # 2. Setup Terraform
+      # --------------------------------
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.9.8
+
+      # --------------------------------
+      # 3. Azure Login
+      # --------------------------------
 
       - name: Azure Login
         uses: azure/login@v2
@@ -44,6 +66,20 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --------------------------------
+      # 4. Verify Azure Account
+      # --------------------------------
+
+      - name: Verify Azure Account
+        run: |
+          az account show \
+            --query "{Subscription:name,ID:id,Tenant:tenantId}" \
+            --output table
+
+      # --------------------------------
+      # 5. Terraform Init
+      # --------------------------------
 
       - name: Terraform Init
         run: |
@@ -53,15 +89,61 @@ jobs:
             -backend-config="container_name=${{ secrets.TF_STATE_CONTAINER }}" \
             -backend-config="key=project01webappsetup-dev.tfstate"
 
+      # --------------------------------
+      # 6. Terraform Format
+      # --------------------------------
+
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
+
+      # --------------------------------
+      # 7. Terraform Validate
+      # --------------------------------
 
       - name: Terraform Validate
         run: terraform validate
 
+      # --------------------------------
+      # 8. Terraform Plan
+      # --------------------------------
+
       - name: Terraform Plan
-        run: terraform plan -out=tfplan
+        env:
+          TF_LOG: INFO
+          TF_IN_AUTOMATION: true
+        run: |
+          echo "Starting Terraform Plan..."
+          date -u
+
+          terraform plan \
+            -input=false \
+            -lock-timeout=2m \
+            -parallelism=5 \
+            -out=tfplan
+
+          echo "Terraform Plan completed."
+          date -u
+
+      # --------------------------------
+      # 9. Terraform Apply
+      # --------------------------------
 
       - name: Terraform Apply
         if: github.ref == 'refs/heads/main'
-        run: terraform apply -auto-approve tfplan
+        env:
+          TF_IN_AUTOMATION: true
+        run: |
+          terraform apply \
+            -input=false \
+            -auto-approve \
+            -parallelism=5 \
+            tfplan
+
+      # --------------------------------
+      # 10. Terraform Outputs
+      # --------------------------------
+
+      - name: Terraform Outputs
+        if: success()
+        run: |
+          terraform output -no-color
