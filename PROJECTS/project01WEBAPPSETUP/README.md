@@ -78,9 +78,9 @@ PROJECTS/project01WEBAPPSETUP/
 
 ### 2. GitHub repository variables
 
-In GitHub: **Settings → Secrets and variables → Actions → Variables**, add:
+In GitHub: **Settings → Secrets and variables → Actions → Secrets**, add:
 
-| Variable | Value |
+| Secrets | Value |
 |---|---|
 | `AZURE_CLIENT_ID` | Entra application/client ID used for OIDC |
 | `AZURE_TENANT_ID` | Entra tenant ID |
